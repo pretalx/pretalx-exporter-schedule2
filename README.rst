@@ -7,7 +7,7 @@ pretalx Schedule2 plugin
 
 This is a plugin for `pretalx`_.
 It is in **experimental alpha** status and should not be installed.
-This plugin provides a schedule exporter for the experimental schedule2 format.
+This plugin provides a schedule exporter for the experimental `schedule2`_ format.
 
 Installation
 ------------
@@ -81,3 +81,4 @@ Released under the terms of the Apache License 2.0
 .. _just: https://just.systems/
 .. _uv: https://docs.astral.sh/uv/
 .. _performing updates: https://docs.pretalx.org/administrator/maintenance/#performing-updates
+.. _schedule2: https://github.com/voc/schedule/blob/master/validator/json/schema2.json

@@ -1,0 +1,40 @@
+import json
+
+from django.utils.translation import gettext_lazy as _
+from i18nfield.utils import I18nJSONEncoder
+
+from pretalx import __version__ as pretalx_version
+from pretalx.common.text.xml import strip_control_characters_deep
+from pretalx.schedule.interfaces.exporters import ScheduleData
+
+
+class Schedule2Exporter(ScheduleData):
+    public = True
+    icon = "{ }"
+    cors = "*"
+    with_resources = True
+    with_breaks = True
+    filename_identifier = "schedule2"
+    extension = "json"
+    content_type = "application/json"
+
+    @property
+    def verbose_name(self):
+        return _("JSON (schedule2)")
+
+    def _get_schedule(self):
+        return {"version": self.schedule.version}
+
+    def get_data(self, **kwargs):
+        return json.dumps(
+            {
+                "$schema": "https://c3voc.de/schema/schedule2",
+                "generator": {
+                    "name": "pretalx",
+                    "version": pretalx_version,
+                    "url": self.metadata["base_url"],
+                },
+                "schedule": strip_control_characters_deep(self._get_schedule()),
+            },
+            cls=I18nJSONEncoder,
+        )
