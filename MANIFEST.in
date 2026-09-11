@@ -1,0 +1,6 @@
+recursive-include pretalx_exporter_schedule2/static *
+recursive-include pretalx_exporter_schedule2/templates *
+exclude pretalx_exporter_schedule2/locale/django.pot
+recursive-include pretalx_exporter_schedule2/locale *
+recursive-include pretalx_exporter_schedule2 *.py
+include justfile
