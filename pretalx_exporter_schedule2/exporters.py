@@ -1,16 +1,23 @@
+import datetime as dt
 import json
 
 from django.utils.functional import cached_property
+from django.utils.timezone import make_aware
 from django.utils.translation import gettext_lazy as _
 from i18nfield.utils import I18nJSONEncoder
 
 from pretalx import __version__ as pretalx_version
 from pretalx.common.text.xml import strip_control_characters_deep
+from pretalx.schedule.domain.queries.schedule import DAY_START_HOUR
 from pretalx.schedule.interfaces.exporters import ScheduleData
 
 from . import __version__ as plugin_version
 from .localization import localization_map
 from .models import Schedule2Settings
+
+
+def day_boundary(event, date):
+    return make_aware(dt.datetime.combine(date, dt.time(hour=DAY_START_HOUR)), event.tz)
 
 
 class Schedule2Exporter(ScheduleData):
@@ -41,6 +48,11 @@ class Schedule2Exporter(ScheduleData):
         }
         if description := localization_map(self.event.landing_page_text):
             conference["description"] = description
+        conference["start"] = day_boundary(self.event, self.event.date_from).isoformat()
+        conference["end"] = day_boundary(
+            self.event, self.event.date_to + dt.timedelta(days=1)
+        ).isoformat()
+        conference["timeslot_duration"] = "PT5M"
         return conference
 
     def _get_schedule(self):

@@ -1,3 +1,4 @@
+import datetime as dt
 import json
 import os
 from pathlib import Path
@@ -76,11 +77,17 @@ def test_export_rendered_when_plugin_active(client, released_event):
         },
         "schedule": {
             "version": "v1",
-            "conference": {"acronym": "test", "title": "Fancy testevent"},
+            "conference": {
+                "acronym": "test",
+                "title": "Fancy testevent",
+                "start": f"{released_event.date_from.isoformat()}T04:00:00+00:00",
+                "end": f"{(released_event.date_to + dt.timedelta(days=1)).isoformat()}T04:00:00+00:00",
+                "timeslot_duration": "PT5M",
+            },
         },
     }
-    validate_conference_field(response.json(), "acronym")
-    validate_conference_field(response.json(), "title")
+    for field in ("acronym", "title", "start", "end", "timeslot_duration"):
+        validate_conference_field(response.json(), field)
 
 
 def test_export_missing_when_plugin_inactive(client, released_event):
@@ -175,3 +182,35 @@ def test_export_description_omitted_when_empty(client, released_event):
     response = client.get(EXPORT_PATH)
 
     assert "description" not in response.json()["schedule"]["conference"]
+
+
+def test_export_start_end_are_day_boundaries_in_event_timezone(client, released_event):
+    with scopes_disabled():
+        released_event.timezone = "Europe/Berlin"
+        released_event.date_from = dt.date(2026, 3, 28)
+        released_event.date_to = dt.date(2026, 3, 29)
+        released_event.save()
+
+    response = client.get(EXPORT_PATH)
+
+    conference = response.json()["schedule"]["conference"]
+    assert conference["start"] == "2026-03-28T04:00:00+01:00"
+    assert conference["end"] == "2026-03-30T04:00:00+02:00"
+    validate_conference_field(response.json(), "start")
+    validate_conference_field(response.json(), "end")
+
+
+@pytest.mark.parametrize("value", ("00:05", "PT", "P", "pt5m", ""))
+def test_timeslot_duration_pattern_is_enforced(value):
+    with pytest.raises(jsonschema.ValidationError):
+        validate_conference_field(
+            {"schedule": {"conference": {"timeslot_duration": value}}},
+            "timeslot_duration",
+        )
+
+
+def test_date_time_format_is_enforced():
+    with pytest.raises(jsonschema.ValidationError):
+        validate_conference_field(
+            {"schedule": {"conference": {"start": "2026-03-28"}}}, "start"
+        )
