@@ -7,6 +7,8 @@ from pretalx import __version__ as pretalx_version
 from pretalx.common.text.xml import strip_control_characters_deep
 from pretalx.schedule.interfaces.exporters import ScheduleData
 
+from . import __version__ as plugin_version
+
 
 class Schedule2Exporter(ScheduleData):
     requires_released_schedule = False
@@ -34,6 +36,10 @@ class Schedule2Exporter(ScheduleData):
                     "name": "pretalx",
                     "version": pretalx_version,
                     "url": self.metadata["base_url"],
+                    "plugin": {
+                        "name": "pretalx-exporter-schedule2",
+                        "version": plugin_version,
+                    },
                 },
                 "schedule": strip_control_characters_deep(self._get_schedule()),
             },

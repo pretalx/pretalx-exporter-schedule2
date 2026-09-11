@@ -15,6 +15,7 @@ Export format compatibility
 The schedule2 export format is not in all ways a good fit for pretalx data, so we can only provide it with some limitations, hacks, and additional settings:
 
 - ``schedule.version`` must be a string, so we use the hard-coded string ``wip`` for the not-yet-versioned schedule shown in the schedule editor.
+- ``generator`` silently permits additional fields, which we use to store the plugin version and name, as the main generator name and version are already used for the pretalx version.
 
 Installation
 ------------

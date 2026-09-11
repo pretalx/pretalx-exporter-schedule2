@@ -9,6 +9,8 @@ from pretalx import __version__ as pretalx_version
 from pretalx.event.domain.plugins import disable_plugin
 from pretalx.schedule.domain.release import freeze_schedule
 
+from pretalx_exporter_schedule2 import __version__ as plugin_version
+
 pytestmark = pytest.mark.django_db
 
 SCHEMA_URL = "https://raw.githubusercontent.com/voc/schedule/schedule2/validator/json/schema2.json"
@@ -50,6 +52,7 @@ def test_export_rendered_when_plugin_active(client, released_event):
             "name": "pretalx",
             "version": pretalx_version,
             "url": "http://testserver",
+            "plugin": {"name": "pretalx-exporter-schedule2", "version": plugin_version},
         },
         "schedule": {"version": "v1"},
     }
