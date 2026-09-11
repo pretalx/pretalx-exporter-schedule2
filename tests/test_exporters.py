@@ -9,8 +9,6 @@ from pretalx import __version__ as pretalx_version
 from pretalx.event.domain.plugins import disable_plugin
 from pretalx.schedule.domain.release import freeze_schedule
 
-from pretalx_exporter_schedule2.exporters import Schedule2Exporter
-
 pytestmark = pytest.mark.django_db
 
 SCHEMA_URL = "https://raw.githubusercontent.com/voc/schedule/schedule2/validator/json/schema2.json"
@@ -61,6 +59,19 @@ def test_export_missing_when_plugin_inactive(client, released_event):
     with scopes_disabled():
         disable_plugin(released_event, "pretalx_exporter_schedule2")
 
+    response = client.get(EXPORT_PATH)
+
+    assert response.status_code == 404
+
+
+def test_export_unreleased_schedule_versioned_wip(orga_client, event):
+    response = orga_client.get(EXPORT_PATH)
+
+    assert response.status_code == 200
+    assert response.json()["schedule"] == {"version": "wip"}
+
+
+def test_export_unreleased_schedule_hidden_from_public(client, event):
     response = client.get(EXPORT_PATH)
 
     assert response.status_code == 404

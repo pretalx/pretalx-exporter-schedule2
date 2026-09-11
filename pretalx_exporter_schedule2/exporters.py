@@ -9,6 +9,7 @@ from pretalx.schedule.interfaces.exporters import ScheduleData
 
 
 class Schedule2Exporter(ScheduleData):
+    requires_released_schedule = False
     public = True
     icon = "{ }"
     cors = "*"
@@ -23,7 +24,7 @@ class Schedule2Exporter(ScheduleData):
         return _("JSON (schedule2)")
 
     def _get_schedule(self):
-        return {"version": self.schedule.version}
+        return {"version": self.schedule.version or "wip"}
 
     def get_data(self, **kwargs):
         return json.dumps(

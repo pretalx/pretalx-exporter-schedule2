@@ -9,6 +9,13 @@ This is a plugin for `pretalx`_.
 It is in **experimental alpha** status and should not be installed.
 This plugin provides a schedule exporter for the experimental `schedule2`_ format.
 
+Export format compatibility
+---------------------------
+
+The schedule2 export format is not in all ways a good fit for pretalx data, so we can only provide it with some limitations, hacks, and additional settings:
+
+- ``schedule.version`` must be a string, so we use the hard-coded string ``wip`` for the not-yet-versioned schedule shown in the schedule editor.
+
 Installation
 ------------
 
