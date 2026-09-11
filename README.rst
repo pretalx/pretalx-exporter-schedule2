@@ -1,5 +1,5 @@
-pretalx Exporter Schedule2 plugin
-==========================
+pretalx Schedule2 plugin
+========================
 
 .. image:: https://img.shields.io/pypi/v/pretalx-exporter-schedule2.svg
    :target: https://pypi.org/project/pretalx-exporter-schedule2/
