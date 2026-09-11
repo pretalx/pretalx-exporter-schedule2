@@ -53,6 +53,7 @@ class Schedule2Exporter(ScheduleData):
             self.event, self.event.date_to + dt.timedelta(days=1)
         ).isoformat()
         conference["timeslot_duration"] = "PT5M"
+        conference["time_zone_name"] = self.event.timezone
         return conference
 
     def _get_schedule(self):

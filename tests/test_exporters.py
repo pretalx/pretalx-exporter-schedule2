@@ -83,10 +83,18 @@ def test_export_rendered_when_plugin_active(client, released_event):
                 "start": f"{released_event.date_from.isoformat()}T04:00:00+00:00",
                 "end": f"{(released_event.date_to + dt.timedelta(days=1)).isoformat()}T04:00:00+00:00",
                 "timeslot_duration": "PT5M",
+                "time_zone_name": "UTC",
             },
         },
     }
-    for field in ("acronym", "title", "start", "end", "timeslot_duration"):
+    for field in (
+        "acronym",
+        "title",
+        "start",
+        "end",
+        "timeslot_duration",
+        "time_zone_name",
+    ):
         validate_conference_field(response.json(), field)
 
 
@@ -196,8 +204,23 @@ def test_export_start_end_are_day_boundaries_in_event_timezone(client, released_
     conference = response.json()["schedule"]["conference"]
     assert conference["start"] == "2026-03-28T04:00:00+01:00"
     assert conference["end"] == "2026-03-30T04:00:00+02:00"
+    assert conference["time_zone_name"] == "Europe/Berlin"
     validate_conference_field(response.json(), "start")
     validate_conference_field(response.json(), "end")
+    validate_conference_field(response.json(), "time_zone_name")
+
+
+@pytest.mark.parametrize("timezone", ("US/Pacific", "GMT", "Japan"))
+def test_export_legacy_timezone_alias_fails_schema(client, released_event, timezone):
+    with scopes_disabled():
+        released_event.timezone = timezone
+        released_event.save()
+
+    response = client.get(EXPORT_PATH)
+
+    assert response.json()["schedule"]["conference"]["time_zone_name"] == timezone
+    with pytest.raises(jsonschema.ValidationError):
+        validate_conference_field(response.json(), "time_zone_name")
 
 
 @pytest.mark.parametrize("value", ("00:05", "PT", "P", "pt5m", ""))
@@ -207,6 +230,13 @@ def test_timeslot_duration_pattern_is_enforced(value):
             {"schedule": {"conference": {"timeslot_duration": value}}},
             "timeslot_duration",
         )
+
+
+@pytest.mark.parametrize("value", ("Foo/Barbaz-not-a-zone", "xxxUTC"))
+def test_time_zone_name_pattern_is_unanchored(value):
+    validate_conference_field(
+        {"schedule": {"conference": {"time_zone_name": value}}}, "time_zone_name"
+    )
 
 
 def test_date_time_format_is_enforced():
