@@ -9,6 +9,7 @@ from pretalx.common.text.xml import strip_control_characters_deep
 from pretalx.schedule.interfaces.exporters import ScheduleData
 
 from . import __version__ as plugin_version
+from .localization import localization_map
 from .models import Schedule2Settings
 
 
@@ -34,10 +35,13 @@ class Schedule2Exporter(ScheduleData):
         )
 
     def _get_conference(self):
-        return {
+        conference = {
             "acronym": self.settings.acronym or self.event.slug,
             "title": self.event.name.localize(self.event.locale),
         }
+        if description := localization_map(self.event.landing_page_text):
+            conference["description"] = description
+        return conference
 
     def _get_schedule(self):
         return {

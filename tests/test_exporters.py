@@ -140,3 +140,38 @@ def test_export_acronym_from_slug_can_fail_schema(client, released_event, slug):
     assert response.json()["schedule"]["conference"]["acronym"] == slug
     with pytest.raises(jsonschema.ValidationError):
         validate_conference_field(response.json(), "acronym")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    (
+        (
+            {"en": "Hello", "de-formal": "Hallo", "pt-br": ""},
+            {"en": "Hello", "de": "Hallo"},
+        ),
+        ({"de-formal": "Sie", "de": "Du"}, {"de": "Du"}),
+        (
+            {"de-formal": "Sie", "de": "Du", "zh-hant": "繁", "zh-hans": "简"},
+            {"de": "Du", "zh": "简"},
+        ),
+    ),
+)
+def test_export_description_as_localization_map(client, released_event, text, expected):
+    with scopes_disabled():
+        released_event.landing_page_text = text
+        released_event.save()
+
+    response = client.get(EXPORT_PATH)
+
+    assert response.json()["schedule"]["conference"]["description"] == expected
+    validate_conference_field(response.json(), "description")
+
+
+def test_export_description_omitted_when_empty(client, released_event):
+    with scopes_disabled():
+        released_event.landing_page_text = {"en": "", "de": ""}
+        released_event.save()
+
+    response = client.get(EXPORT_PATH)
+
+    assert "description" not in response.json()["schedule"]["conference"]
