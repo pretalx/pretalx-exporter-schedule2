@@ -34,7 +34,10 @@ class Schedule2Exporter(ScheduleData):
         )
 
     def _get_conference(self):
-        return {"acronym": self.settings.acronym or self.event.slug}
+        return {
+            "acronym": self.settings.acronym or self.event.slug,
+            "title": self.event.name.localize(self.event.locale),
+        }
 
     def _get_schedule(self):
         return {

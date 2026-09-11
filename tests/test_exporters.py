@@ -74,9 +74,13 @@ def test_export_rendered_when_plugin_active(client, released_event):
             "url": "http://testserver",
             "plugin": {"name": "pretalx-exporter-schedule2", "version": plugin_version},
         },
-        "schedule": {"version": "v1", "conference": {"acronym": "test"}},
+        "schedule": {
+            "version": "v1",
+            "conference": {"acronym": "test", "title": "Fancy testevent"},
+        },
     }
     validate_conference_field(response.json(), "acronym")
+    validate_conference_field(response.json(), "title")
 
 
 def test_export_missing_when_plugin_inactive(client, released_event):
@@ -111,6 +115,18 @@ def test_export_acronym_from_settings(client, released_event):
 
     assert response.json()["schedule"]["conference"]["acronym"] == "fancy-2026-summer"
     validate_conference_field(response.json(), "acronym")
+
+
+def test_export_title_in_default_locale_ignores_request_locale(client, released_event):
+    with scopes_disabled():
+        released_event.locales = ["en", "de"]
+        released_event.name = {"en": "Fancy testevent", "de": "Schickes Testevent"}
+        released_event.save()
+
+    response = client.get(f"{EXPORT_PATH}?lang=de")
+
+    assert response.json()["schedule"]["conference"]["title"] == "Fancy testevent"
+    validate_conference_field(response.json(), "title")
 
 
 @pytest.mark.parametrize("slug", ("abc", "my-event"))

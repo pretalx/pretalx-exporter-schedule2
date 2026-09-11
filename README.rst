@@ -16,6 +16,7 @@ The schedule2 export format is not in all ways a good fit for pretalx data, so w
 
 - ``schedule.version`` must be a string, so we use the hard-coded string ``wip`` for the not-yet-versioned schedule shown in the schedule editor.
 - ``conference.acronym`` must, according to spec, be at least four characters long (ours may be shorter), and must not contain dots or hyphens (which ours may and often do). To conform to spec, we let organisers set a conforming acronym in the plugin settings. Notably the spec forbits its own example values of ``rc3`` or ``divoc-ptt``.
+- ``conference.title`` is a plain string in the spec (unlike ``description``, which can be multi-language), so we render the event name in the event's default language. There is currently no way for an export reader to get the conference title in other languages.
 - ``generator`` silently permits additional fields, which we use to store the plugin version and name, as the main generator name and version are already used for the pretalx version.
 
 Installation
