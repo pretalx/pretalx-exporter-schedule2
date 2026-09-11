@@ -1,6 +1,8 @@
+import json
 import os
 from pathlib import Path
 
+import jsonschema
 import pytest
 import urllib3
 from django_scopes import scopes_disabled
@@ -10,11 +12,29 @@ from pretalx.event.domain.plugins import disable_plugin
 from pretalx.schedule.domain.release import freeze_schedule
 
 from pretalx_exporter_schedule2 import __version__ as plugin_version
+from pretalx_exporter_schedule2.models import Schedule2Settings
 
 pytestmark = pytest.mark.django_db
 
 SCHEMA_URL = "https://raw.githubusercontent.com/voc/schedule/schedule2/validator/json/schema2.json"
 EXPORT_PATH = "/test/schedule/export/schedule2.json"
+SCHEMA = json.loads((Path(__file__).parent / "schema2.json").read_text())
+VALIDATOR = jsonschema.Draft6Validator(
+    SCHEMA, format_checker=jsonschema.Draft6Validator.FORMAT_CHECKER
+)
+
+
+def validate_conference_field(data, field):
+    subschema = {
+        "$ref": f"#/definitions/Conference/properties/{field}",
+        "definitions": SCHEMA["definitions"],
+    }
+    jsonschema.validate(
+        data["schedule"]["conference"][field],
+        subschema,
+        cls=jsonschema.Draft6Validator,
+        format_checker=jsonschema.Draft6Validator.FORMAT_CHECKER,
+    )
 
 
 @pytest.fixture
@@ -54,8 +74,9 @@ def test_export_rendered_when_plugin_active(client, released_event):
             "url": "http://testserver",
             "plugin": {"name": "pretalx-exporter-schedule2", "version": plugin_version},
         },
-        "schedule": {"version": "v1"},
+        "schedule": {"version": "v1", "conference": {"acronym": "test"}},
     }
+    validate_conference_field(response.json(), "acronym")
 
 
 def test_export_missing_when_plugin_inactive(client, released_event):
@@ -71,10 +92,35 @@ def test_export_unreleased_schedule_versioned_wip(orga_client, event):
     response = orga_client.get(EXPORT_PATH)
 
     assert response.status_code == 200
-    assert response.json()["schedule"] == {"version": "wip"}
+    assert response.json()["schedule"]["version"] == "wip"
 
 
 def test_export_unreleased_schedule_hidden_from_public(client, event):
     response = client.get(EXPORT_PATH)
 
     assert response.status_code == 404
+
+
+def test_export_acronym_from_settings(client, released_event):
+    with scopes_disabled():
+        Schedule2Settings.objects.create(
+            event=released_event, acronym="fancy-2026-summer"
+        )
+
+    response = client.get(EXPORT_PATH)
+
+    assert response.json()["schedule"]["conference"]["acronym"] == "fancy-2026-summer"
+    validate_conference_field(response.json(), "acronym")
+
+
+@pytest.mark.parametrize("slug", ("abc", "my-event"))
+def test_export_acronym_from_slug_can_fail_schema(client, released_event, slug):
+    with scopes_disabled():
+        released_event.slug = slug
+        released_event.save()
+
+    response = client.get(f"/{slug}/schedule/export/schedule2.json")
+
+    assert response.json()["schedule"]["conference"]["acronym"] == slug
+    with pytest.raises(jsonschema.ValidationError):
+        validate_conference_field(response.json(), "acronym")

@@ -1,5 +1,6 @@
 import json
 
+from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
 from i18nfield.utils import I18nJSONEncoder
 
@@ -8,6 +9,7 @@ from pretalx.common.text.xml import strip_control_characters_deep
 from pretalx.schedule.interfaces.exporters import ScheduleData
 
 from . import __version__ as plugin_version
+from .models import Schedule2Settings
 
 
 class Schedule2Exporter(ScheduleData):
@@ -25,8 +27,20 @@ class Schedule2Exporter(ScheduleData):
     def verbose_name(self):
         return _("JSON (schedule2)")
 
+    @cached_property
+    def settings(self):
+        return Schedule2Settings.for_event(self.event) or Schedule2Settings(
+            event=self.event
+        )
+
+    def _get_conference(self):
+        return {"acronym": self.settings.acronym or self.event.slug}
+
     def _get_schedule(self):
-        return {"version": self.schedule.version or "wip"}
+        return {
+            "version": self.schedule.version or "wip",
+            "conference": self._get_conference(),
+        }
 
     def get_data(self, **kwargs):
         return json.dumps(
