@@ -60,6 +60,7 @@ class Schedule2Exporter(ScheduleData):
                 "type": "Image",
                 "url": urljoin(self.metadata["base_url"], self.event.logo.url),
             }
+        conference["colors"] = {"primary": self.event.visible_primary_color}
         return conference
 
     def _get_schedule(self):

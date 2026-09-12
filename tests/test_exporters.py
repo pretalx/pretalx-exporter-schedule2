@@ -85,6 +85,7 @@ def test_export_rendered_when_plugin_active(client, released_event):
                 "end": f"{(released_event.date_to + dt.timedelta(days=1)).isoformat()}T04:00:00+00:00",
                 "timeslot_duration": "PT5M",
                 "time_zone_name": "UTC",
+                "colors": {"primary": "#3aa57c"},
             },
         },
     }
@@ -95,6 +96,7 @@ def test_export_rendered_when_plugin_active(client, released_event):
         "end",
         "timeslot_duration",
         "time_zone_name",
+        "colors",
     ):
         validate_conference_field(response.json(), field)
 
@@ -294,4 +296,22 @@ def test_image_type_accepts_any_string():
     validate_conference_field(
         {"schedule": {"conference": {"logo": {"type": "Kitten", "url": "http://x/y"}}}},
         "logo",
+    )
+
+
+def test_export_colors_primary_from_event(client, released_event):
+    with scopes_disabled():
+        released_event.primary_color = "#ABCDEF"
+        released_event.save()
+
+    response = client.get(EXPORT_PATH)
+
+    assert response.json()["schedule"]["conference"]["colors"] == {"primary": "#ABCDEF"}
+    validate_conference_field(response.json(), "colors")
+
+
+@pytest.mark.parametrize("value", ("kitten", "", "#ggg", "rgb(0, 0, 0)"))
+def test_color_format_is_not_enforced(value):
+    validate_conference_field(
+        {"schedule": {"conference": {"colors": {"primary": value}}}}, "colors"
     )
