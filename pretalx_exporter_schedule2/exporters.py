@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+from urllib.parse import urljoin
 
 from django.utils.functional import cached_property
 from django.utils.timezone import make_aware
@@ -54,6 +55,11 @@ class Schedule2Exporter(ScheduleData):
         ).isoformat()
         conference["timeslot_duration"] = "PT5M"
         conference["time_zone_name"] = self.event.timezone
+        if self.event.logo:
+            conference["logo"] = {
+                "type": "Image",
+                "url": urljoin(self.metadata["base_url"], self.event.logo.url),
+            }
         return conference
 
     def _get_schedule(self):

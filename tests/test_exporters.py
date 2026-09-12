@@ -6,6 +6,7 @@ from pathlib import Path
 import jsonschema
 import pytest
 import urllib3
+from django.test import override_settings
 from django_scopes import scopes_disabled
 
 from pretalx import __version__ as pretalx_version
@@ -244,3 +245,53 @@ def test_date_time_format_is_enforced():
         validate_conference_field(
             {"schedule": {"conference": {"start": "2026-03-28"}}}, "start"
         )
+
+
+def test_export_logo_as_image_with_absolute_url(client, released_event):
+    with scopes_disabled():
+        released_event.logo = "test/img/logo_abc1234.png"
+        released_event.save()
+
+    response = client.get(EXPORT_PATH)
+
+    assert response.json()["schedule"]["conference"]["logo"] == {
+        "type": "Image",
+        "url": "http://testserver/media/test/img/logo_abc1234.png",
+    }
+    validate_conference_field(response.json(), "logo")
+
+
+@override_settings(MEDIA_URL="https://cdn.example.org/m/")
+def test_export_logo_keeps_absolute_media_url(client, released_event):
+    with scopes_disabled():
+        released_event.logo = "test/img/logo_abc1234.png"
+        released_event.save()
+
+    response = client.get(EXPORT_PATH)
+
+    assert (
+        response.json()["schedule"]["conference"]["logo"]["url"]
+        == "https://cdn.example.org/m/test/img/logo_abc1234.png"
+    )
+    validate_conference_field(response.json(), "logo")
+
+
+def test_export_logo_omitted_without_logo(client, released_event):
+    response = client.get(EXPORT_PATH)
+
+    assert "logo" not in response.json()["schedule"]["conference"]
+
+
+@pytest.mark.parametrize("value", ("/media/logo.png", "http://host/a b.png"))
+def test_image_url_must_be_absolute_uri(value):
+    with pytest.raises(jsonschema.ValidationError):
+        validate_conference_field(
+            {"schedule": {"conference": {"logo": {"url": value}}}}, "logo"
+        )
+
+
+def test_image_type_accepts_any_string():
+    validate_conference_field(
+        {"schedule": {"conference": {"logo": {"type": "Kitten", "url": "http://x/y"}}}},
+        "logo",
+    )
