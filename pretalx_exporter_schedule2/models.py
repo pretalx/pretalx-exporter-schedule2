@@ -20,6 +20,12 @@ class Schedule2Settings(models.Model):
             "Identifies the event in schedule2 exports. Defaults to the event slug, which fails the schedule2 rules if it is shorter than four characters or contains a dot or hyphen."
         ),
     )
+    keywords = models.CharField(
+        max_length=500,
+        blank=True,
+        verbose_name=_("Keywords"),
+        help_text=_('Separate keywords with commas, e.g. "security, hardware, art".'),
+    )
 
     def __str__(self):
         return f"Schedule2Settings(event={self.event})"

@@ -61,6 +61,12 @@ class Schedule2Exporter(ScheduleData):
                 "url": urljoin(self.metadata["base_url"], self.event.logo.url),
             }
         conference["colors"] = {"primary": self.event.visible_primary_color}
+        if keywords := [
+            keyword.strip()
+            for keyword in self.settings.keywords.split(",")
+            if keyword.strip()
+        ]:
+            conference["keywords"] = keywords
         return conference
 
     def _get_schedule(self):

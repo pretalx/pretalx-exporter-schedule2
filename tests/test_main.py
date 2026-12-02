@@ -17,9 +17,13 @@ def test_orga_can_access_settings(orga_client, event):
 @pytest.mark.django_db
 def test_orga_can_save_settings(orga_client, event):
     url = reverse(SETTINGS_URL_NAME, kwargs={"event": event.slug})
-    response = orga_client.post(url, {"acronym": "democon-2026-summer"}, follow=True)
+    response = orga_client.post(
+        url, {"acronym": "democon-2026-summer", "keywords": "a, b"}, follow=True
+    )
     assert response.status_code == 200
-    assert Schedule2Settings.objects.get(event=event).acronym == "democon-2026-summer"
+    settings = Schedule2Settings.objects.get(event=event)
+    assert settings.acronym == "democon-2026-summer"
+    assert settings.keywords == "a, b"
 
 
 @pytest.mark.django_db

@@ -10,5 +10,5 @@ class Schedule2SettingsForm(I18nModelForm):
 
     class Meta:
         model = Schedule2Settings
-        fields = ("acronym",)
+        fields = ("acronym", "keywords")
         widgets = {}
