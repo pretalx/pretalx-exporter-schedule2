@@ -2,7 +2,7 @@ from django.core.validators import RegexValidator
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
-ACRONYM_PATTERN = r"^[a-z0-9_-][a-z0-9_]{3,}(-2[0-9]{3}-[a-z]+)?$"
+ACRONYM_PATTERN = r"^[a-z0-9_-][a-z0-9_]{2,}(-2[0-9]{3}-[a-z]+)?$"
 
 
 class Schedule2Settings(models.Model):
@@ -17,7 +17,7 @@ class Schedule2Settings(models.Model):
         validators=[RegexValidator(ACRONYM_PATTERN)],
         verbose_name=_("Acronym"),
         help_text=_(
-            "Identifies the event in schedule2 exports. Defaults to the event slug, which fails the schedule2 rules if it is shorter than four characters or contains a dot or hyphen."
+            "Identifies the event in schedule2 exports. Defaults to the event short form. You have to set this to an override value if your event short form contains a dot or hyphen, as schedule2 does not permit these in its acronym field."
         ),
     )
     keywords = models.CharField(

@@ -8,6 +8,8 @@ import pytest
 import urllib3
 from django.test import override_settings
 from django_scopes import scopes_disabled
+from referencing import Registry
+from referencing.exceptions import Unresolvable
 
 from pretalx import __version__ as pretalx_version
 from pretalx.event.domain.plugins import disable_plugin
@@ -18,11 +20,21 @@ from pretalx_exporter_schedule2.models import Schedule2Settings
 
 pytestmark = pytest.mark.django_db
 
-SCHEMA_URL = "https://raw.githubusercontent.com/voc/schedule/schedule2/validator/json/schema2.json"
+SCHEMA_URL = (
+    "https://raw.githubusercontent.com/voc/schedule/master/validator/json/schema2.json"
+)
 EXPORT_PATH = "/test/schedule/export/schedule2.json"
 SCHEMA = json.loads((Path(__file__).parent / "schema2.json").read_text())
-VALIDATOR = jsonschema.Draft6Validator(
-    SCHEMA, format_checker=jsonschema.Draft6Validator.FORMAT_CHECKER
+
+
+def no_retrieve(uri):
+    # Skip fetching GeoJSON schema
+    raise LookupError(f"Refusing to fetch {uri}")
+
+
+REGISTRY = Registry(retrieve=no_retrieve)
+VALIDATOR = jsonschema.Draft7Validator(
+    SCHEMA, registry=REGISTRY, format_checker=jsonschema.Draft7Validator.FORMAT_CHECKER
 )
 
 
@@ -34,8 +46,9 @@ def validate_conference_field(data, field):
     jsonschema.validate(
         data["schedule"]["conference"][field],
         subschema,
-        cls=jsonschema.Draft6Validator,
-        format_checker=jsonschema.Draft6Validator.FORMAT_CHECKER,
+        cls=jsonschema.Draft7Validator,
+        registry=REGISTRY,
+        format_checker=jsonschema.Draft7Validator.FORMAT_CHECKER,
     )
 
 
@@ -52,7 +65,7 @@ def released_event(event):
 def test_schema2_is_up_to_date():
     """If this test fails:
 
-    http -d https://raw.githubusercontent.com/voc/schedule/schedule2/validator/json/schema2.json >! tests/schema2.json
+    http -d https://raw.githubusercontent.com/voc/schedule/master/validator/json/schema2.json >! tests/schema2.json
     """
     response = urllib3.PoolManager().request("GET", SCHEMA_URL)
     if response.status == 429:
@@ -73,8 +86,12 @@ def test_export_rendered_when_plugin_active(client, released_event):
         "generator": {
             "name": "pretalx",
             "version": pretalx_version,
-            "url": "http://testserver",
-            "plugin": {"name": "pretalx-exporter-schedule2", "version": plugin_version},
+            "url": "https://github.com/pretalx/pretalx",
+            "plugin": {
+                "name": "pretalx-exporter-schedule2",
+                "version": plugin_version,
+                "url": "https://github.com/pretalx/pretalx-exporter-schedule2",
+            },
         },
         "schedule": {
             "version": "v1",
@@ -83,21 +100,12 @@ def test_export_rendered_when_plugin_active(client, released_event):
                 "title": "Fancy testevent",
                 "start": f"{released_event.date_from.isoformat()}T04:00:00+00:00",
                 "end": f"{(released_event.date_to + dt.timedelta(days=1)).isoformat()}T04:00:00+00:00",
-                "timeslot_duration": "PT5M",
-                "time_zone_name": "UTC",
+                "timeZone": {"name": "UTC"},
                 "colors": {"primary": "#3aa57c"},
             },
         },
     }
-    for field in (
-        "acronym",
-        "title",
-        "start",
-        "end",
-        "timeslot_duration",
-        "time_zone_name",
-        "colors",
-    ):
+    for field in ("acronym", "title", "start", "end", "timeZone", "colors"):
         validate_conference_field(response.json(), field)
 
 
@@ -147,7 +155,7 @@ def test_export_title_in_default_locale_ignores_request_locale(client, released_
     validate_conference_field(response.json(), "title")
 
 
-@pytest.mark.parametrize("slug", ("abc", "my-event"))
+@pytest.mark.parametrize("slug", ("ab", "my-event"))
 def test_export_acronym_from_slug_can_fail_schema(client, released_event, slug):
     with scopes_disabled():
         released_event.slug = slug
@@ -207,10 +215,10 @@ def test_export_start_end_are_day_boundaries_in_event_timezone(client, released_
     conference = response.json()["schedule"]["conference"]
     assert conference["start"] == "2026-03-28T04:00:00+01:00"
     assert conference["end"] == "2026-03-30T04:00:00+02:00"
-    assert conference["time_zone_name"] == "Europe/Berlin"
+    assert conference["timeZone"] == {"name": "Europe/Berlin"}
     validate_conference_field(response.json(), "start")
     validate_conference_field(response.json(), "end")
-    validate_conference_field(response.json(), "time_zone_name")
+    validate_conference_field(response.json(), "timeZone")
 
 
 @pytest.mark.parametrize("timezone", ("US/Pacific", "GMT", "Japan"))
@@ -221,24 +229,15 @@ def test_export_legacy_timezone_alias_fails_schema(client, released_event, timez
 
     response = client.get(EXPORT_PATH)
 
-    assert response.json()["schedule"]["conference"]["time_zone_name"] == timezone
+    assert response.json()["schedule"]["conference"]["timeZone"] == {"name": timezone}
     with pytest.raises(jsonschema.ValidationError):
-        validate_conference_field(response.json(), "time_zone_name")
-
-
-@pytest.mark.parametrize("value", ("00:05", "PT", "P", "pt5m", ""))
-def test_timeslot_duration_pattern_is_enforced(value):
-    with pytest.raises(jsonschema.ValidationError):
-        validate_conference_field(
-            {"schedule": {"conference": {"timeslot_duration": value}}},
-            "timeslot_duration",
-        )
+        validate_conference_field(response.json(), "timeZone")
 
 
 @pytest.mark.parametrize("value", ("Foo/Barbaz-not-a-zone", "xxxUTC"))
 def test_time_zone_name_pattern_is_unanchored(value):
     validate_conference_field(
-        {"schedule": {"conference": {"time_zone_name": value}}}, "time_zone_name"
+        {"schedule": {"conference": {"timeZone": {"name": value}}}}, "timeZone"
     )
 
 
@@ -315,3 +314,51 @@ def test_color_format_is_not_enforced(value):
     validate_conference_field(
         {"schedule": {"conference": {"colors": {"primary": value}}}}, "colors"
     )
+
+
+@pytest.mark.parametrize("keywords", ("", " , ,, "))
+def test_export_keywords_omitted_without_keywords(client, released_event, keywords):
+    with scopes_disabled():
+        Schedule2Settings.objects.create(event=released_event, keywords=keywords)
+
+    response = client.get(EXPORT_PATH)
+
+    assert "keywords" not in response.json()["schedule"]["conference"]
+
+
+def test_export_keywords_split_on_commas(client, released_event):
+    with scopes_disabled():
+        Schedule2Settings.objects.create(event=released_event, keywords="a, b,,c ")
+
+    response = client.get(EXPORT_PATH)
+
+    assert response.json()["schedule"]["conference"]["keywords"] == ["a", "b", "c"]
+    validate_conference_field(response.json(), "keywords")
+
+
+def test_export_fails_full_schema_only_on_missing_required_fields(
+    client, released_event
+):
+    response = client.get(EXPORT_PATH)
+
+    # Assert current partial state of implementation
+    errors = sorted(error.message for error in VALIDATOR.iter_errors(response.json()))
+    assert errors == [
+        "'days' is a required property",
+        "'events' is a required property",
+        "'persons' is a required property",
+    ]
+
+
+def test_schema_does_not_fetch_remote_refs():
+    with pytest.raises(Unresolvable):
+        validate_conference_field(
+            {
+                "schedule": {
+                    "conference": {
+                        "location": {"name": "x", "geolocation": {"type": "Point"}}
+                    }
+                }
+            },
+            "location",
+        )

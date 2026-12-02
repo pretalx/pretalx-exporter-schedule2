@@ -27,7 +27,7 @@ def test_orga_can_save_settings(orga_client, event):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("acronym", ("rc3", "divoc-ptt", "36C3", "foo.bar"))
+@pytest.mark.parametrize("acronym", ("ab", "divoc-ptt", "36C3", "foo.bar"))
 def test_orga_cannot_save_acronym_failing_schema_pattern(orga_client, event, acronym):
     url = reverse(SETTINGS_URL_NAME, kwargs={"event": event.slug})
     response = orga_client.post(url, {"acronym": acronym})

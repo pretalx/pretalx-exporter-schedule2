@@ -53,8 +53,7 @@ class Schedule2Exporter(ScheduleData):
         conference["end"] = day_boundary(
             self.event, self.event.date_to + dt.timedelta(days=1)
         ).isoformat()
-        conference["timeslot_duration"] = "PT5M"
-        conference["time_zone_name"] = self.event.timezone
+        conference["timeZone"] = {"name": self.event.timezone}
         if self.event.logo:
             conference["logo"] = {
                 "type": "Image",
@@ -82,10 +81,11 @@ class Schedule2Exporter(ScheduleData):
                 "generator": {
                     "name": "pretalx",
                     "version": pretalx_version,
-                    "url": self.metadata["base_url"],
+                    "url": "https://github.com/pretalx/pretalx",
                     "plugin": {
                         "name": "pretalx-exporter-schedule2",
                         "version": plugin_version,
+                        "url": "https://github.com/pretalx/pretalx-exporter-schedule2",
                     },
                 },
                 "schedule": strip_control_characters_deep(self._get_schedule()),
