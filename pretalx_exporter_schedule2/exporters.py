@@ -13,7 +13,7 @@ from pretalx.schedule.domain.queries.schedule import DAY_START_HOUR
 from pretalx.schedule.interfaces.exporters import ScheduleData
 
 from . import __version__ as plugin_version
-from .localization import localization_map
+from .localization import language_code, localization_map
 from .models import Schedule2Settings
 
 
@@ -67,6 +67,9 @@ class Schedule2Exporter(ScheduleData):
         ]:
             conference["keywords"] = keywords
         conference["url"] = self.event.urls.base.full()
+        codes = (language_code(locale) for locale in self.event.content_locales)
+        if languages := [code for code in dict.fromkeys(codes) if code]:
+            conference["languages"] = languages
         return conference
 
     def _get_schedule(self):

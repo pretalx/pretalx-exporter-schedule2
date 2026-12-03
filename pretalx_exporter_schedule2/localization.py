@@ -1,6 +1,11 @@
 from i18nfield.strings import LazyI18nString
 
 
+def language_code(locale):
+    code = locale.split("-")[0].lower()
+    return code if len(code) == 2 else None
+
+
 def localization_map(value):
     """Convert an i18n string into a schedule2 ``LocalizableString``.
 
@@ -14,7 +19,7 @@ def localization_map(value):
         return None
     result = {}
     for locale, text in sorted(data.items()):
-        code = locale.split("-")[0].lower()
-        if text and code not in result:
+        code = language_code(locale)
+        if code and text and code not in result:
             result[code] = text
     return result or None

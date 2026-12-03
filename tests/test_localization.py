@@ -18,6 +18,8 @@ from pretalx_exporter_schedule2.localization import localization_map
             LazyI18nString({"EN-us": "Hi", "en": "", "de-formal": "Hallo"}),
             {"en": "Hi", "de": "Hallo"},
         ),
+        ({"hsb": "Witaj", "de": "Hallo"}, {"de": "Hallo"}),
+        ({"hsb": "Witaj"}, None),
     ),
 )
 def test_localization_map(value, expected):

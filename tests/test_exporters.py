@@ -103,10 +103,20 @@ def test_export_rendered_when_plugin_active(client, released_event):
                 "timeZone": {"name": "UTC"},
                 "colors": {"primary": "#3aa57c"},
                 "url": "http://testserver/test/",
+                "languages": ["en"],
             },
         },
     }
-    for field in ("acronym", "title", "start", "end", "timeZone", "colors", "url"):
+    for field in (
+        "acronym",
+        "title",
+        "start",
+        "end",
+        "timeZone",
+        "colors",
+        "url",
+        "languages",
+    ):
         validate_conference_field(response.json(), field)
 
 
@@ -304,6 +314,43 @@ def test_export_url_uses_custom_domain(client, released_event):
         == "https://talks.example.org/test/"
     )
     validate_conference_field(response.json(), "url")
+
+
+@pytest.mark.parametrize(
+    ("content_locales", "expected"),
+    (
+        (["de"], ["de"]),
+        (["de", "en"], ["de", "en"]),
+        (["en", "de"], ["en", "de"]),
+        (["pt-br", "pt-pt", "en"], ["pt", "en"]),
+        (["en", "pt-pt", "de-formal", "pt-br", "zh-hant"], ["en", "pt", "de", "zh"]),
+        (["hsb", "de"], ["de"]),
+    ),
+)
+def test_export_languages_from_content_locales(
+    client, released_event, content_locales, expected
+):
+    with scopes_disabled():
+        released_event.content_locales = content_locales
+        released_event.save()
+
+    response = client.get(EXPORT_PATH)
+
+    assert response.json()["schedule"]["conference"]["languages"] == expected
+    validate_conference_field(response.json(), "languages")
+
+
+@pytest.mark.parametrize("content_locales", ([], ["hsb", "ast"]))
+def test_export_languages_omitted_without_content_locales(
+    client, released_event, content_locales
+):
+    with scopes_disabled():
+        released_event.content_locales = content_locales
+        released_event.save()
+
+    response = client.get(EXPORT_PATH)
+
+    assert "languages" not in response.json()["schedule"]["conference"]
 
 
 @pytest.mark.parametrize("value", ("/test/", "testserver/test/"))
