@@ -74,7 +74,24 @@ class Schedule2Exporter(ScheduleData):
         if language := language_code(self.event.locale):
             defaults["language"] = language
         conference["defaults"] = defaults
+        conference["days"] = self._get_days()
         return conference
+
+    def _get_days(self):
+        days = []
+        for index in range(1, self.event.duration + 1):
+            date = self.event.date_from + dt.timedelta(days=index - 1)
+            days.append(
+                {
+                    "index": index,
+                    "date": date.isoformat(),
+                    "start": day_boundary(self.event, date).isoformat(),
+                    "end": day_boundary(
+                        self.event, date + dt.timedelta(days=1)
+                    ).isoformat(),
+                }
+            )
+        return days
 
     def _get_schedule(self):
         return {

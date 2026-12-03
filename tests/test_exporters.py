@@ -1,6 +1,7 @@
 import datetime as dt
 import json
 import os
+from itertools import pairwise
 from pathlib import Path
 
 import jsonschema
@@ -105,6 +106,17 @@ def test_export_rendered_when_plugin_active(client, released_event):
                 "url": "http://testserver/test/",
                 "languages": ["en"],
                 "defaults": {"theme": "light", "language": "en"},
+                "days": [
+                    {
+                        "index": index + 1,
+                        "date": (
+                            released_event.date_from + dt.timedelta(days=index)
+                        ).isoformat(),
+                        "start": f"{(released_event.date_from + dt.timedelta(days=index)).isoformat()}T04:00:00+00:00",
+                        "end": f"{(released_event.date_from + dt.timedelta(days=index + 1)).isoformat()}T04:00:00+00:00",
+                    }
+                    for index in range(4)
+                ],
             },
         },
     }
@@ -118,6 +130,7 @@ def test_export_rendered_when_plugin_active(client, released_event):
         "url",
         "languages",
         "defaults",
+        "days",
     ):
         validate_conference_field(response.json(), field)
 
@@ -439,6 +452,68 @@ def test_export_keywords_split_on_commas(client, released_event):
     validate_conference_field(response.json(), "keywords")
 
 
+def test_export_days_single_day_event(client, released_event):
+    with scopes_disabled():
+        released_event.date_from = dt.date(2026, 7, 1)
+        released_event.date_to = dt.date(2026, 7, 1)
+        released_event.save()
+
+    response = client.get(EXPORT_PATH)
+
+    conference = response.json()["schedule"]["conference"]
+    assert conference["days"] == [
+        {
+            "index": 1,
+            "date": "2026-07-01",
+            "start": "2026-07-01T04:00:00+00:00",
+            "end": "2026-07-02T04:00:00+00:00",
+        }
+    ]
+    assert conference["days"][0]["start"] == conference["start"]
+    assert conference["days"][0]["end"] == conference["end"]
+    validate_conference_field(response.json(), "days")
+
+
+@pytest.mark.parametrize(
+    ("date_from", "date_to", "offsets"),
+    (
+        (
+            dt.date(2026, 3, 27),
+            dt.date(2026, 3, 30),
+            ("+01:00", "+01:00", "+02:00", "+02:00", "+02:00"),
+        ),
+        (dt.date(2026, 10, 24), dt.date(2026, 10, 25), ("+02:00", "+01:00", "+01:00")),
+    ),
+)
+def test_export_days_cover_every_date_across_dst(
+    client, released_event, date_from, date_to, offsets
+):
+    with scopes_disabled():
+        released_event.timezone = "Europe/Berlin"
+        released_event.date_from = date_from
+        released_event.date_to = date_to
+        released_event.save()
+
+    response = client.get(EXPORT_PATH)
+
+    conference = response.json()["schedule"]["conference"]
+    days = conference["days"]
+    dates = [date_from + dt.timedelta(days=i) for i in range(len(offsets))]
+    assert days == [
+        {
+            "index": index,
+            "date": date.isoformat(),
+            "start": f"{date.isoformat()}T04:00:00{offsets[index - 1]}",
+            "end": f"{(date + dt.timedelta(days=1)).isoformat()}T04:00:00{offsets[index]}",
+        }
+        for index, date in enumerate(dates[:-1], start=1)
+    ]
+    assert all(day["end"] == next_day["start"] for day, next_day in pairwise(days))
+    assert days[0]["start"] == conference["start"]
+    assert days[-1]["end"] == conference["end"]
+    validate_conference_field(response.json(), "days")
+
+
 def test_export_fails_full_schema_only_on_missing_required_fields(
     client, released_event
 ):
@@ -447,7 +522,6 @@ def test_export_fails_full_schema_only_on_missing_required_fields(
     # Assert current partial state of implementation
     errors = sorted(error.message for error in VALIDATOR.iter_errors(response.json()))
     assert errors == [
-        "'days' is a required property",
         "'events' is a required property",
         "'persons' is a required property",
     ]
