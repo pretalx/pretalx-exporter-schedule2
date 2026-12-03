@@ -22,6 +22,7 @@ The schedule2 export format is not in all ways a good fit for pretalx data, so t
 - ``conference.start`` and ``conference.end`` are required date-times, but the spec does not say what they mean. Could be for the day-start/day-end or for the start of the first session and end of the last session. Plugin uses the start of the start day and end of the last day.
 - ``conference.timeZone.name`` does not allow a bunch of timezone names like ``US/Pacific``. Probably not an issue for the main user group.
 - ``conference.colors`` only contains ``primary`` (the event's main colour, or the pretalx default). The spec also has an optional ``background`` colour, which pretalx does not have.
+- ``conference.defaults.theme`` is always ``light``, as pretalx public pages have no dark mode. If you want consumers of your export to use dark mode, please edit the exported file.
 - ``generator`` silently permits additional fields, which we use to store this plugin's version and name at ``generator.plugin``, as the main generator name and version are already used for the pretalx version.
 
 Installation

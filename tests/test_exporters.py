@@ -104,6 +104,7 @@ def test_export_rendered_when_plugin_active(client, released_event):
                 "colors": {"primary": "#3aa57c"},
                 "url": "http://testserver/test/",
                 "languages": ["en"],
+                "defaults": {"theme": "light", "language": "en"},
             },
         },
     }
@@ -116,6 +117,7 @@ def test_export_rendered_when_plugin_active(client, released_event):
         "colors",
         "url",
         "languages",
+        "defaults",
     ):
         validate_conference_field(response.json(), field)
 
@@ -351,6 +353,39 @@ def test_export_languages_omitted_without_content_locales(
     response = client.get(EXPORT_PATH)
 
     assert "languages" not in response.json()["schedule"]["conference"]
+
+
+@pytest.mark.parametrize(
+    ("locale", "expected"),
+    (("de", "de"), ("de-formal", "de"), ("pt-br", "pt"), ("en", "en")),
+)
+def test_export_defaults_language_from_event_locale(
+    client, released_event, locale, expected
+):
+    with scopes_disabled():
+        released_event.locale = locale
+        released_event.locales = [locale]
+        released_event.save()
+
+    response = client.get(EXPORT_PATH)
+
+    assert response.json()["schedule"]["conference"]["defaults"] == {
+        "theme": "light",
+        "language": expected,
+    }
+    validate_conference_field(response.json(), "defaults")
+
+
+def test_export_defaults_omit_unrepresentable_language(client, released_event):
+    with scopes_disabled():
+        released_event.locale = "hsb"
+        released_event.locales = ["hsb"]
+        released_event.save()
+
+    response = client.get(EXPORT_PATH)
+
+    assert response.json()["schedule"]["conference"]["defaults"] == {"theme": "light"}
+    validate_conference_field(response.json(), "defaults")
 
 
 @pytest.mark.parametrize("value", ("/test/", "testserver/test/"))

@@ -70,6 +70,10 @@ class Schedule2Exporter(ScheduleData):
         codes = (language_code(locale) for locale in self.event.content_locales)
         if languages := [code for code in dict.fromkeys(codes) if code]:
             conference["languages"] = languages
+        defaults = {"theme": "light"}
+        if language := language_code(self.event.locale):
+            defaults["language"] = language
+        conference["defaults"] = defaults
         return conference
 
     def _get_schedule(self):
