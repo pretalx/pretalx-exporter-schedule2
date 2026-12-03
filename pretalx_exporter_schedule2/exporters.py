@@ -66,6 +66,7 @@ class Schedule2Exporter(ScheduleData):
             if keyword.strip()
         ]:
             conference["keywords"] = keywords
+        conference["url"] = self.event.urls.base.full()
         return conference
 
     def _get_schedule(self):

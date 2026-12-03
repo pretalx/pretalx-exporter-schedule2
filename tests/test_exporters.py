@@ -102,10 +102,11 @@ def test_export_rendered_when_plugin_active(client, released_event):
                 "end": f"{(released_event.date_to + dt.timedelta(days=1)).isoformat()}T04:00:00+00:00",
                 "timeZone": {"name": "UTC"},
                 "colors": {"primary": "#3aa57c"},
+                "url": "http://testserver/test/",
             },
         },
     }
-    for field in ("acronym", "title", "start", "end", "timeZone", "colors"):
+    for field in ("acronym", "title", "start", "end", "timeZone", "colors", "url"):
         validate_conference_field(response.json(), field)
 
 
@@ -289,6 +290,26 @@ def test_image_url_must_be_absolute_uri(value):
         validate_conference_field(
             {"schedule": {"conference": {"logo": {"url": value}}}}, "logo"
         )
+
+
+def test_export_url_uses_custom_domain(client, released_event):
+    with scopes_disabled():
+        released_event.custom_domain = "https://talks.example.org"
+        released_event.save()
+
+    response = client.get(EXPORT_PATH, HTTP_HOST="talks.example.org")
+
+    assert (
+        response.json()["schedule"]["conference"]["url"]
+        == "https://talks.example.org/test/"
+    )
+    validate_conference_field(response.json(), "url")
+
+
+@pytest.mark.parametrize("value", ("/test/", "testserver/test/"))
+def test_conference_url_must_be_absolute_uri(value):
+    with pytest.raises(jsonschema.ValidationError):
+        validate_conference_field({"schedule": {"conference": {"url": value}}}, "url")
 
 
 def test_image_type_accepts_any_string():
