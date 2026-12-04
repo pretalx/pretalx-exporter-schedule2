@@ -212,6 +212,7 @@ class Schedule2Exporter(ScheduleData):
         data["abstract"] = submission.abstract or None
         if submission.description:
             data["description"] = submission.description
+        data["participants"] = self._get_participants(submission)
         resources = sorted(submission.public_resources, key=lambda res: res.pk)
         data["links"] = self._get_links(submission, resources)
         if attachments := self._get_attachments(resources):
@@ -260,8 +261,9 @@ class Schedule2Exporter(ScheduleData):
             "room": self._room_reference(slot.room),
         }
 
-    def _get_events(self):
-        slots = sorted(
+    @cached_property
+    def slots(self):
+        return sorted(
             (
                 talk
                 for day in self.data
@@ -270,10 +272,42 @@ class Schedule2Exporter(ScheduleData):
             ),
             key=lambda talk: (talk.start, by_position(talk.room)),
         )
+
+    def _get_events(self):
         return [
             self._get_session(slot) if slot.submission_id else self._get_break(slot)
-            for slot in slots
+            for slot in self.slots
         ]
+
+    def _display_name(self, speaker):
+        with override(self.event.locale):
+            return speaker.get_display_name()
+
+    def _get_participants(self, submission):
+        # No role until #6
+        return [
+            {"name": self._display_name(speaker), "guid": speaker.guid}
+            for speaker in submission.sorted_speakers
+        ]
+
+    def _get_person(self, speaker):
+        data = {"name": self._display_name(speaker), "guid": speaker.guid}
+        if self.is_schedule_public:
+            data["url"] = speaker.urls.public.full()
+        if speaker.biography:
+            data["biography"] = speaker.biography
+        if speaker.avatar_url and self.event.cfp.request_avatar:
+            data["avatar"] = {"type": "Image", "url": speaker.get_avatar_url()}
+        return data
+
+    def _get_persons(self):
+        speakers = {
+            speaker.guid: speaker
+            for slot in self.slots
+            if slot.submission_id
+            for speaker in slot.submission.sorted_speakers
+        }
+        return [self._get_person(speaker) for speaker in speakers.values()]
 
     def _get_schedule(self):
         return {
@@ -281,6 +315,7 @@ class Schedule2Exporter(ScheduleData):
             "state": schedule_state(self.schedule),
             "conference": self._get_conference(),
             "events": self._get_events(),
+            "persons": self._get_persons(),
         }
 
     def get_data(self, **kwargs):

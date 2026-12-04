@@ -12,7 +12,7 @@ from django.db import connection
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils.timezone import make_aware
-from django.utils.translation import get_language
+from django.utils.translation import get_language, gettext, override
 from django_scopes import scopes_disabled
 from referencing import Registry
 from referencing.exceptions import Unresolvable
@@ -21,10 +21,16 @@ from pretalx import __version__ as pretalx_version
 from pretalx.common.models.settings import GlobalSettings
 from pretalx.event.domain.plugins import disable_plugin
 from pretalx.event.models import Event
+from pretalx.person.domain.profile import create_speaker_profile
+from pretalx.person.models import ProfilePicture, User
 from pretalx.schedule.domain.release import freeze_schedule
 from pretalx.schedule.domain.slot import create_slot, move_slot
 from pretalx.schedule.models import Room
-from pretalx.submission.domain.submission import update_talk_slots
+from pretalx.submission.domain.submission import (
+    add_speaker,
+    reorder_speakers,
+    update_talk_slots,
+)
 from pretalx.submission.enums import SubmissionStates
 from pretalx.submission.models import Resource, Submission, Track
 
@@ -163,6 +169,7 @@ def test_export_rendered_when_plugin_active(client, released_event):
                 ],
             },
             "events": [],
+            "persons": [],
         },
     }
     for field in (
@@ -559,14 +566,10 @@ def test_export_days_cover_every_date_across_dst(
     validate_conference_field(response.json(), "days")
 
 
-def test_export_fails_full_schema_only_on_missing_required_fields(
-    client, released_event
-):
+def test_export_released_without_sessions_passes_full_schema(client, released_event):
     response = client.get(EXPORT_PATH)
 
-    # Assert current partial state of implementation
-    errors = sorted(error.message for error in VALIDATOR.iter_errors(response.json()))
-    assert errors == ["'persons' is a required property"]
+    assert list(VALIDATOR.iter_errors(response.json())) == []
 
 
 def test_export_wip_without_sessions_passes_full_schema(orga_client, event):
@@ -992,8 +995,7 @@ def test_export_state_archived_for_older_release(client, released_event):
     assert data["schedule"]["version"] == "v1"
     assert data["schedule"]["state"] == "ARCHIVED"
     validate_schedule_field(data, "state")
-    errors = sorted(error.message for error in VALIDATOR.iter_errors(data))
-    assert errors == ["'persons' is a required property"]
+    assert list(VALIDATOR.iter_errors(data)) == []
 
 
 @pytest.mark.parametrize("value", ("draft", "CANCELED", ""))
@@ -1035,6 +1037,7 @@ def test_export_events_session_and_break(client, event):
         "type": "OTHER",
         "languages": ["en"],
         "abstract": None,
+        "participants": [],
         "links": [
             {"type": "ORIGIN", "url": url},
             {"type": "FEEDBACK", "url": f"{url}feedback/"},
@@ -1068,6 +1071,7 @@ def test_export_events_placed_after_conference(client, released_event):
         "state",
         "conference",
         "events",
+        "persons",
     ]
 
 
@@ -1572,6 +1576,284 @@ def test_export_break_title_in_default_locale(client, event):
     assert lunch["title"] == "Mittag"
 
 
+def make_speaker(event, name, *, account=True, biography=None, avatar=False):
+    if account:
+        user = User.objects.create_user(
+            email=f"{name.lower().replace(' ', '')}@example.org", name=name
+        )
+        speaker = user.get_speaker(event)
+    else:
+        speaker = create_speaker_profile(event, name=name)
+    speaker.biography = biography
+    if avatar:
+        speaker.profile_picture = ProfilePicture.objects.create(
+            user=speaker.user, avatar=f"test/avatars/{speaker.code}.png"
+        )
+    speaker.save()
+    return speaker
+
+
+def speaker_url(speaker):
+    return f"http://testserver/test/speaker/{speaker.code}/"
+
+
+def test_export_event_participants_in_speaker_order(client, event):
+    with scopes_disabled():
+        submission = schedule_session(event, None)
+        speakers = [
+            make_speaker(event, name, account=name != "Grace")
+            for name in ("Ada", "Grace", "Barbara")
+        ]
+        for speaker in speakers:
+            add_speaker(submission, speaker)
+        roles = {role.speaker_id: role for role in submission.speaker_roles.all()}
+        speakers.reverse()
+        reorder_speakers(
+            submission, role_ids=[str(roles[speaker.pk].pk) for speaker in speakers]
+        )
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (session,) = response.json()["schedule"]["events"]
+    assert session["participants"] == [
+        {"name": "Barbara", "guid": speakers[0].guid},
+        {"name": "Grace", "guid": speakers[1].guid},
+        {"name": "Ada", "guid": speakers[2].guid},
+    ]
+    for participant in session["participants"]:
+        validate_definition(participant, "EventParticipant")
+    validate_event_fields(session)
+
+
+def test_export_event_participants_empty_without_speakers(client, event):
+    with scopes_disabled():
+        schedule_session(event, None)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    schedule = response.json()["schedule"]
+    (session,) = schedule["events"]
+    assert session["participants"] == []
+    assert schedule["persons"] == []
+    validate_schedule_field(response.json(), "persons")
+
+
+def test_export_person_guid_from_profile(client, event):
+    with scopes_disabled():
+        submission = schedule_session(event, None)
+        with_account = make_speaker(event, "Ada")
+        without_account = make_speaker(event, "Grace", account=False)
+        add_speaker(submission, with_account)
+        add_speaker(submission, without_account)
+        release(event)
+        instance = GlobalSettings().get_instance_identifier()
+
+    response = client.get(EXPORT_PATH)
+
+    schedule = response.json()["schedule"]
+    assert [person["guid"] for person in schedule["persons"]] == [
+        str(uuid.uuid5(instance, f"user:{with_account.user.code}")),
+        str(uuid.uuid5(instance, f"speaker:{without_account.code}")),
+    ]
+    assert [person["guid"] for person in schedule["persons"]] == [
+        with_account.guid,
+        without_account.guid,
+    ]
+    (session,) = schedule["events"]
+    assert [item["guid"] for item in session["participants"]] == [
+        person["guid"] for person in schedule["persons"]
+    ]
+
+
+def test_export_persons_deduplicated_in_order_of_first_appearance(client, event):
+    with scopes_disabled():
+        room = Room.objects.create(event=event, name="Hall")
+        late = schedule_session(event, None, room=room, start_hour=11)
+        early = schedule_session(event, None, room=room, start_hour=9)
+        ada = make_speaker(event, "Ada")
+        add_speaker(late, ada)
+        add_speaker(late, make_speaker(event, "Barbara"))
+        add_speaker(early, make_speaker(event, "Grace"))
+        add_speaker(early, ada)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    schedule = response.json()["schedule"]
+    assert [
+        [participant["name"] for participant in item["participants"]]
+        for item in schedule["events"]
+    ] == [["Grace", "Ada"], ["Ada", "Barbara"]]
+    assert [person["name"] for person in schedule["persons"]] == [
+        "Grace",
+        "Ada",
+        "Barbara",
+    ]
+    validate_schedule_field(response.json(), "persons")
+
+
+def test_export_person_full_data(client, event):
+    with scopes_disabled():
+        submission = schedule_session(event, None)
+        speaker = make_speaker(event, "Ada", biography="*Bio*", avatar=True)
+        add_speaker(submission, speaker)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (person,) = response.json()["schedule"]["persons"]
+    assert person == {
+        "name": "Ada",
+        "guid": speaker.guid,
+        "url": speaker_url(speaker),
+        "biography": "*Bio*",
+        "avatar": {
+            "type": "Image",
+            "url": f"http://testserver/media/test/avatars/{speaker.code}.png",
+        },
+    }
+    validate_definition(person, "Person")
+
+
+def test_export_person_name_prefers_profile_name(client, event):
+    with scopes_disabled():
+        submission = schedule_session(event, None)
+        speaker = make_speaker(event, "Ada")
+        speaker.name = "Ada Lovelace"
+        speaker.save()
+        add_speaker(submission, speaker)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    schedule = response.json()["schedule"]
+    assert schedule["persons"][0]["name"] == "Ada Lovelace"
+    assert schedule["events"][0]["participants"][0]["name"] == "Ada Lovelace"
+
+
+def test_export_person_unnamed_in_default_locale(client, event):
+    with scopes_disabled():
+        event.locale = "de"
+        event.locales = ["de", "en"]
+        event.save()
+        submission = schedule_session(event, None)
+        speaker = create_speaker_profile(event, email="anon@example.org")
+        add_speaker(submission, speaker)
+        release(event)
+
+    response = client.get(EXPORT_PATH, HTTP_ACCEPT_LANGUAGE="en")
+
+    with override("de"):
+        expected = gettext("Unnamed speaker")
+    assert expected != "Unnamed speaker"
+    schedule = response.json()["schedule"]
+    assert schedule["persons"][0]["name"] == expected
+    assert schedule["events"][0]["participants"][0]["name"] == expected
+
+
+@pytest.mark.parametrize("biography", (None, ""))
+def test_export_person_biography_omitted_when_empty(client, event, biography):
+    with scopes_disabled():
+        submission = schedule_session(event, None)
+        speaker = make_speaker(event, "Ada", biography=biography)
+        add_speaker(submission, speaker)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (person,) = response.json()["schedule"]["persons"]
+    assert person == {"name": "Ada", "guid": speaker.guid, "url": speaker_url(speaker)}
+    validate_definition(person, "Person")
+
+
+def test_export_person_avatar_omitted_when_avatar_not_requested(client, event):
+    with scopes_disabled():
+        event.cfp.fields["avatar"] = {"visibility": "do_not_ask"}
+        event.cfp.save()
+        submission = schedule_session(event, None)
+        add_speaker(submission, make_speaker(event, "Ada", avatar=True))
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (person,) = response.json()["schedule"]["persons"]
+    assert "avatar" not in person
+
+
+def test_export_person_avatar_omitted_for_empty_picture(client, event):
+    with scopes_disabled():
+        submission = schedule_session(event, None)
+        speaker = make_speaker(event, "Ada")
+        speaker.profile_picture = ProfilePicture.objects.create(user=speaker.user)
+        speaker.save()
+        add_speaker(submission, speaker)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (person,) = response.json()["schedule"]["persons"]
+    assert "avatar" not in person
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), (("is_public", False), ("show_schedule", False))
+)
+def test_export_person_url_omitted_when_schedule_hidden(
+    orga_client, event, field, value
+):
+    with scopes_disabled():
+        if field == "is_public":
+            event.is_public = value
+        else:
+            event.feature_flags[field] = value
+        event.save()
+        submission = schedule_session(event, None)
+        speaker = make_speaker(event, "Ada")
+        add_speaker(submission, speaker)
+        release(event)
+
+    response = orga_client.get(EXPORT_PATH)
+
+    (person,) = response.json()["schedule"]["persons"]
+    assert person == {"name": "Ada", "guid": speaker.guid}
+    validate_definition(person, "Person")
+
+
+def test_export_person_url_omitted_without_released_schedule(orga_client, event):
+    with scopes_disabled():
+        submission = schedule_session(event, None)
+        speaker = make_speaker(event, "Ada", biography="Bio")
+        add_speaker(submission, speaker)
+
+    response = orga_client.get(EXPORT_PATH)
+
+    schedule = response.json()["schedule"]
+    assert schedule["state"] == "DRAFT"
+    assert schedule["persons"] == [
+        {"name": "Ada", "guid": speaker.guid, "biography": "Bio"}
+    ]
+    assert schedule["events"][0]["participants"] == [
+        {"name": "Ada", "guid": speaker.guid}
+    ]
+
+
+def test_export_person_url_uses_custom_domain(client, event):
+    with scopes_disabled():
+        event.custom_domain = "https://talks.example.org"
+        event.save()
+        submission = schedule_session(event, None)
+        speaker = make_speaker(event, "Ada")
+        add_speaker(submission, speaker)
+        release(event)
+
+    response = client.get(EXPORT_PATH, HTTP_HOST="talks.example.org")
+
+    (person,) = response.json()["schedule"]["persons"]
+    assert person["url"] == f"https://talks.example.org/test/speaker/{speaker.code}/"
+
+
 def count_export_queries(client):
     with CaptureQueriesContext(connection) as context:
         client.get(EXPORT_PATH)
@@ -1582,7 +1864,10 @@ def test_export_events_query_count_independent_of_session_count(client, event):
     with scopes_disabled():
         room = Room.objects.create(event=event, name="Hall")
         track = Track.objects.create(event=event, name="Track", color="#000")
-        schedule_session(event, track, room=room, start_hour=9)
+        submission = schedule_session(event, track, room=room, start_hour=9)
+        add_speaker(
+            submission, make_speaker(event, "Speaker 9", biography="Bio", avatar=True)
+        )
         schedule_break(event, room, start_hour=10)
         release(event, "v1")
     client.get(EXPORT_PATH)
@@ -1595,6 +1880,11 @@ def test_export_events_query_count_independent_of_session_count(client, event):
             submission.save()
             add_resource(submission, resource="test/res/slides.pdf", description="")
             add_resource(submission, link="https://example.org/", description="Link")
+            add_speaker(
+                submission,
+                make_speaker(event, f"Speaker {hour}", biography="Bio", avatar=True),
+            )
+            add_speaker(submission, make_speaker(event, f"Guest {hour}", account=False))
             schedule_break(event, room, start_hour=hour + 1, description="Break")
         release(event, "v2")
     client.get(EXPORT_PATH)
@@ -1618,30 +1908,39 @@ def schema_errors(data):
     )
 
 
-def test_export_with_events_fails_full_schema_only_on_undecided_fields(client, event):
+def test_export_with_events_passes_full_schema(client, event):
     with scopes_disabled():
         room = Room.objects.create(event=event, name="Hall")
-        schedule_session(event, None, room=room)
+        submission = schedule_session(event, None, room=room)
+        add_speaker(
+            submission, make_speaker(event, "Ada", biography="Bio", avatar=True)
+        )
+        add_speaker(submission, make_speaker(event, "Grace", account=False))
+        schedule_session(event, None, room=room, start_hour=11)
         schedule_break(event, room)
         release(event)
 
     response = client.get(EXPORT_PATH)
 
-    # Assert current partial state of implementation
-    missing = [(0, "'participants' is a required property")]
-    assert schema_errors(response.json()) == [
-        ("$.schedule", "'persons' is a required property", []),
-        ("$.schedule.events[0]", "oneOf", missing),
+    schedule = response.json()["schedule"]
+    assert [len(item.get("participants", ())) for item in schedule["events"]] == [
+        2,
+        0,
+        0,
     ]
+    assert len(schedule["persons"]) == 2
+    assert schema_errors(response.json()) == []
 
 
 def test_export_wip_includes_confirmed_sessions_but_no_breaks(orga_client, event):
     with scopes_disabled():
         room = Room.objects.create(event=event, name="Hall")
         confirmed = schedule_session(event, None, room=room)
-        schedule_session(
+        add_speaker(confirmed, make_speaker(event, "Ada"))
+        accepted = schedule_session(
             event, None, room=room, start_hour=11, state=SubmissionStates.ACCEPTED
         )
+        add_speaker(accepted, make_speaker(event, "Grace"))
         schedule_break(event, room)
 
     response = orga_client.get(EXPORT_PATH)
@@ -1649,11 +1948,5 @@ def test_export_wip_includes_confirmed_sessions_but_no_breaks(orga_client, event
     schedule = response.json()["schedule"]
     assert schedule["state"] == "DRAFT"
     assert [item["title"] for item in schedule["events"]] == [confirmed.title]
-    # Assert current partial state of implementation
-    assert schema_errors(response.json()) == [
-        (
-            "$.schedule.events[0]",
-            "oneOf",
-            [(0, "'participants' is a required property")],
-        )
-    ]
+    assert [person["name"] for person in schedule["persons"]] == ["Ada"]
+    assert schema_errors(response.json()) == []
