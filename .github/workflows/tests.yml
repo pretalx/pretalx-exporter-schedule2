@@ -48,6 +48,10 @@ jobs:
       - name: Install postgres driver
         if: matrix.database == 'postgres'
         run: uv sync --extra=dev && uv pip install psycopg2-binary
+      - name: Install gettext
+        run: sudo apt-get update && sudo apt-get install -y gettext
+      - name: Install pretalx and compile its translations
+        run: just ensure-pretalx && uv run --extra=dev python -m pretalx compilemessages
       - name: Run tests
         if: matrix.database == 'sqlite'
         run: just test

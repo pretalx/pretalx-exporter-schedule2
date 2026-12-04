@@ -46,7 +46,7 @@ version = {attr = "pretalx_exporter_schedule2.__version__"}
 include = ["pretalx*"]
 
 [tool.check-manifest]
-ignore = [".*", "tests/*", "justfile"]
+ignore = [".*", "assets/*", "tests/*", "justfile"]
 
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "pretalx.common.settings.test_settings"
