@@ -32,6 +32,7 @@ Limitations in pretalx
 - ``conference.defaults.theme`` is always ``light``, as pretalx public pages have no dark mode. If you want consumers of your export to use dark mode, please edit the exported file.
 - schedule2 requires a slug (that is, a short form used in URLs) for tracks and rooms that is meant to be permanent. As these values can change in pretalx, we cannot use them to derive the slug, so the exporter uses the internal ID with a prefix (to meet length requirements), e.g. ``track-<internal-ID>``.
 - For rooms, schedule2 contains fields for ``type``, ``stream``, ``features``, and ``parent``, which pretalx does not support.
+- Sessions in pretalx have no subtitle, so ``events[].subtitle`` is always empty.
 - The ``schedule.version`` string is required even when the schedule is in ``DRAFT`` state. As pretalx only sets a version name upon schedule release, the version name for any draft schedule will always be ``wip`` (a pretalx convention also used in URLs). This means that consumers must not rely on schedules not changing if they consume ``DRAFT`` / unreleased schedules.
 
 Limitations in schedule2
@@ -41,6 +42,7 @@ Limitations in schedule2
       * the event name
       * track names
       * room names
+      * break titles
 - When defining a language (e.g. when outputting multi-language content or listing ``conference.languages``), schedule2 permits only two-letter keys, so users of the export cannot distinguish between e.g. ``zh-hans`` vs ``zh-hant`` or ``pt-br`` vs ``pt-pt``. This is probably not relevant to the main consumers of schedule2. This also excludes use of any three-letter language codes, which are omitted in the export. This (as well as the point above) means that schedule2 cannot be used as a roundtrip format for pretalx data.
 - ``conference.timeZone.name`` does not allow a bunch of timezone names like ``US/Pacific``. As specifying the timezone is pretty critical to a schedule export, this exporter will include the timezone name even if it will break the export format validator.
 

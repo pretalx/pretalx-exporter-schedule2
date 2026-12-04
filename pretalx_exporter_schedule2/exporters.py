@@ -162,11 +162,69 @@ class Schedule2Exporter(ScheduleData):
             )
         return days
 
+    def _local_isoformat(self, value):
+        return value.astimezone(self.event.tz).isoformat()
+
+    def _room_reference(self, room):
+        return {
+            "guid": str(room.uuid),
+            "slug": room_slug(room),
+            "name": room.name.localize(self.event.locale),
+        }
+
+    def _get_session(self, slot):
+        submission = slot.submission
+        data = {
+            "guid": str(slot.uuid),
+            "code": submission.code,
+            "start": self._local_isoformat(slot.start),
+            "end": self._local_isoformat(slot.real_end),
+            "room": self._room_reference(slot.room),
+            "url": submission.urls.public.full(),
+            "title": submission.title,
+            "subtitle": None,
+        }
+        if self.event.get_feature_flag("use_tracks") and submission.track:
+            data["track"] = {"slug": track_slug(submission.track)}
+        language = language_code(submission.content_locale)
+        data["languages"] = [language] if language else None
+        data["abstract"] = submission.abstract or None
+        if submission.description:
+            data["description"] = submission.description
+        return data
+
+    def _get_break(self, slot):
+        return {
+            "type": "BREAK",
+            "title": (
+                slot.description.localize(self.event.locale) if slot.description else ""
+            ),
+            "start": self._local_isoformat(slot.start),
+            "end": self._local_isoformat(slot.real_end),
+            "room": self._room_reference(slot.room),
+        }
+
+    def _get_events(self):
+        slots = sorted(
+            (
+                talk
+                for day in self.data
+                for room in day["rooms"]
+                for talk in room["talks"]
+            ),
+            key=lambda talk: (talk.start, by_position(talk.room)),
+        )
+        return [
+            self._get_session(slot) if slot.submission_id else self._get_break(slot)
+            for slot in slots
+        ]
+
     def _get_schedule(self):
         return {
             "version": self.schedule.version or "wip",
             "state": schedule_state(self.schedule),
             "conference": self._get_conference(),
+            "events": self._get_events(),
         }
 
     def get_data(self, **kwargs):

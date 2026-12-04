@@ -8,7 +8,9 @@ from pathlib import Path
 import jsonschema
 import pytest
 import urllib3
+from django.db import connection
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils.timezone import make_aware
 from django_scopes import scopes_disabled
 from referencing import Registry
@@ -16,6 +18,7 @@ from referencing.exceptions import Unresolvable
 
 from pretalx import __version__ as pretalx_version
 from pretalx.event.domain.plugins import disable_plugin
+from pretalx.event.models import Event
 from pretalx.schedule.domain.release import freeze_schedule
 from pretalx.schedule.enums import SlotType
 from pretalx.schedule.models import Room, TalkSlot
@@ -58,6 +61,21 @@ def validate_conference_field(data, field):
         registry=REGISTRY,
         format_checker=jsonschema.Draft7Validator.FORMAT_CHECKER,
     )
+
+
+def validate_definition(value, pointer):
+    jsonschema.validate(
+        value,
+        {"$ref": f"#/definitions/{pointer}", "definitions": SCHEMA["definitions"]},
+        cls=jsonschema.Draft7Validator,
+        registry=REGISTRY,
+        format_checker=jsonschema.Draft7Validator.FORMAT_CHECKER,
+    )
+
+
+def validate_event_fields(event):
+    for field, value in event.items():
+        validate_definition(value, f"Event/properties/{field}")
 
 
 def validate_schedule_field(data, field):
@@ -140,6 +158,7 @@ def test_export_rendered_when_plugin_active(client, released_event):
                     for index in range(4)
                 ],
             },
+            "events": [],
         },
     }
     for field in (
@@ -543,17 +562,13 @@ def test_export_fails_full_schema_only_on_missing_required_fields(
 
     # Assert current partial state of implementation
     errors = sorted(error.message for error in VALIDATOR.iter_errors(response.json()))
-    assert errors == [
-        "'events' is a required property",
-        "'persons' is a required property",
-    ]
+    assert errors == ["'persons' is a required property"]
 
 
-def test_export_wip_fails_full_schema_only_on_missing_events(orga_client, event):
+def test_export_wip_without_sessions_passes_full_schema(orga_client, event):
     response = orga_client.get(EXPORT_PATH)
 
-    errors = sorted(error.message for error in VALIDATOR.iter_errors(response.json()))
-    assert errors == ["'events' is a required property"]
+    assert list(VALIDATOR.iter_errors(response.json())) == []
 
 
 def test_schema_does_not_fetch_remote_refs():
@@ -758,7 +773,7 @@ def test_export_track_slug_from_pk_survives_rename(client, event):
     validate_conference_field(response.json(), "tracks")
 
 
-def schedule_break(event, room, *, start_hour=13):
+def schedule_break(event, room, *, start_hour=13, description=None):
     start = make_aware(
         dt.datetime.combine(event.date_from, dt.time(hour=start_hour)), event.tz
     )
@@ -768,6 +783,7 @@ def schedule_break(event, room, *, start_hour=13):
         slot_type=SlotType.BREAK,
         start=start,
         end=start + dt.timedelta(minutes=30),
+        description=description,
     )
 
 
@@ -978,13 +994,411 @@ def test_export_state_archived_for_older_release(client, released_event):
     assert data["schedule"]["state"] == "ARCHIVED"
     validate_schedule_field(data, "state")
     errors = sorted(error.message for error in VALIDATOR.iter_errors(data))
-    assert errors == [
-        "'events' is a required property",
-        "'persons' is a required property",
-    ]
+    assert errors == ["'persons' is a required property"]
 
 
 @pytest.mark.parametrize("value", ("draft", "CANCELED", ""))
 def test_schedule_state_enum_is_enforced(value):
     with pytest.raises(jsonschema.ValidationError):
         validate_schedule_field({"schedule": {"state": value}}, "state")
+
+
+def current_slot(submission):
+    return submission.slots.get(schedule=submission.event.current_schedule)
+
+
+def test_export_events_session_and_break(client, event):
+    with scopes_disabled():
+        room = Room.objects.create(event=event, name="Hall")
+        track = Track.objects.create(event=event, name="Security", color="#000")
+        submission = schedule_session(event, track, room=room)
+        schedule_break(event, room, description={"en": "Lunch", "de": "Mittag"})
+        release(event)
+        slot = current_slot(submission)
+
+    response = client.get(EXPORT_PATH)
+
+    session, lunch = response.json()["schedule"]["events"]
+    date = event.date_from.isoformat()
+    room_reference = {"guid": str(room.uuid), "slug": f"room-{room.pk}", "name": "Hall"}
+    assert session == {
+        "guid": str(slot.uuid),
+        "code": submission.code,
+        "start": f"{date}T10:00:00+00:00",
+        "end": f"{date}T10:30:00+00:00",
+        "room": room_reference,
+        "url": f"http://testserver/test/talk/{submission.code}/",
+        "title": "Session 10",
+        "subtitle": None,
+        "track": {"slug": f"track-{track.pk}"},
+        "languages": ["en"],
+        "abstract": None,
+    }
+    assert lunch == {
+        "type": "BREAK",
+        "title": "Lunch",
+        "start": f"{date}T13:00:00+00:00",
+        "end": f"{date}T13:30:00+00:00",
+        "room": room_reference,
+    }
+    validate_event_fields(session)
+    validate_definition(lunch, "MetaEvent")
+    validate_schedule_field({"schedule": {"events": [lunch]}}, "events")
+
+
+def test_export_events_empty_without_sessions(client, released_event):
+    response = client.get(EXPORT_PATH)
+
+    assert response.json()["schedule"]["events"] == []
+    validate_schedule_field(response.json(), "events")
+
+
+def test_export_events_placed_after_conference(client, released_event):
+    response = client.get(EXPORT_PATH)
+
+    assert list(response.json()["schedule"]) == [
+        "version",
+        "state",
+        "conference",
+        "events",
+    ]
+
+
+def test_export_event_guid_stable_across_releases(client, event):
+    with scopes_disabled():
+        submission = schedule_session(event, None)
+        release(event, "v1")
+        first_slot = current_slot(submission)
+        release(event, "v2")
+        second_slot = current_slot(submission)
+
+    old = client.get("/test/schedule/v/v1/export/schedule2.json").json()
+    new = client.get(EXPORT_PATH).json()
+
+    assert first_slot.pk != second_slot.pk
+    (old_session,) = old["schedule"]["events"]
+    (new_session,) = new["schedule"]["events"]
+    assert old_session["guid"] == new_session["guid"] == str(second_slot.uuid)
+    assert uuid.UUID(new_session["guid"]).version == 5
+
+
+def test_export_event_guid_survives_rescheduling(client, event):
+    with scopes_disabled():
+        submission = schedule_session(event, None)
+        release(event, "v1")
+        other_room = Room.objects.create(event=event, name="Other")
+        slot = submission.slots.get(schedule=event.wip_schedule)
+        slot.room = other_room
+        slot.start += dt.timedelta(hours=2)
+        slot.end += dt.timedelta(hours=2)
+        slot.save()
+        release(event, "v2")
+
+    old = client.get("/test/schedule/v/v1/export/schedule2.json").json()
+    new = client.get(EXPORT_PATH).json()
+
+    (old_session,) = old["schedule"]["events"]
+    (new_session,) = new["schedule"]["events"]
+    assert old_session["guid"] == new_session["guid"]
+    assert old_session["start"] != new_session["start"]
+    assert new_session["room"]["slug"] == f"room-{other_room.pk}"
+
+
+def test_export_events_ordered_by_start_then_room_position(client, event):
+    with scopes_disabled():
+        first = Room.objects.create(event=event, name="First", position=1)
+        second = Room.objects.create(event=event, name="Second", position=2)
+        loose = Room.objects.create(event=event, name="Loose")
+        schedule_session(event, None, room=loose, start_hour=9)
+        schedule_session(event, None, room=second, start_hour=10)
+        schedule_session(event, None, room=loose, start_hour=10)
+        schedule_session(event, None, room=first, start_hour=10)
+        schedule_break(event, second, start_hour=9)
+        schedule_session(event, None, room=first, start_hour=11)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    assert [
+        (event["start"][11:16], event["room"]["name"], event.get("type"))
+        for event in response.json()["schedule"]["events"]
+    ] == [
+        ("09:00", "Second", "BREAK"),
+        ("09:00", "Loose", None),
+        ("10:00", "First", None),
+        ("10:00", "Second", None),
+        ("10:00", "Loose", None),
+        ("11:00", "First", None),
+    ]
+
+
+def test_export_event_references_match_conference(client, event):
+    with scopes_disabled():
+        rooms = [
+            Room.objects.create(event=event, name=name, position=index)
+            for index, name in enumerate(("Alpha", "Beta"))
+        ]
+        tracks = [
+            Track.objects.create(event=event, name=name, color="#000", position=index)
+            for index, name in enumerate(("One", "Two"))
+        ]
+        schedule_session(event, tracks[0], room=rooms[1], start_hour=10)
+        schedule_session(event, tracks[1], room=rooms[0], start_hour=11)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    schedule = response.json()["schedule"]
+    conference_rooms = {
+        room["guid"]: {key: room[key] for key in ("guid", "slug", "name")}
+        for room in schedule["conference"]["rooms"]
+    }
+    track_slugs = {track["slug"] for track in schedule["conference"]["tracks"]}
+    for session in schedule["events"]:
+        assert session["room"] == conference_rooms[session["room"]["guid"]]
+        assert session["track"]["slug"] in track_slugs
+        validate_event_fields(session)
+
+
+def test_export_event_room_name_in_default_locale(client, event):
+    with scopes_disabled():
+        event.locale = "de"
+        event.locales = ["de", "en"]
+        event.save()
+        Room.objects.create(event=event, name={"en": "Hall", "de": "Saal"})
+        schedule_session(event, None)
+        release(event)
+
+    response = client.get(EXPORT_PATH, HTTP_ACCEPT_LANGUAGE="en")
+
+    (session,) = response.json()["schedule"]["events"]
+    assert session["room"]["name"] == "Saal"
+
+
+def test_export_event_track_omitted_without_track(client, event):
+    with scopes_disabled():
+        schedule_session(event, None)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (session,) = response.json()["schedule"]["events"]
+    assert "track" not in session
+
+
+def test_export_event_track_omitted_when_tracks_disabled(client, event):
+    with scopes_disabled():
+        schedule_session(
+            event, Track.objects.create(event=event, name="Track", color="#000")
+        )
+        event.feature_flags["use_tracks"] = False
+        event.save()
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (session,) = response.json()["schedule"]["events"]
+    assert "track" not in session
+
+
+@pytest.mark.parametrize(
+    ("abstract", "description", "expected_abstract"),
+    (
+        ("", "", None),
+        (None, None, None),
+        ("Short *version*", "Long *version*", "Short *version*"),
+    ),
+)
+def test_export_event_abstract_and_description(
+    client, event, abstract, description, expected_abstract
+):
+    with scopes_disabled():
+        submission = schedule_session(event, None)
+        submission.abstract = abstract
+        submission.description = description
+        submission.save()
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (session,) = response.json()["schedule"]["events"]
+    assert session["abstract"] == expected_abstract
+    if description:
+        assert session["description"] == description
+    else:
+        assert "description" not in session
+    validate_event_fields(session)
+
+
+@pytest.mark.parametrize(
+    ("content_locale", "expected"), (("de", ["de"]), ("pt-br", ["pt"]), ("hsb", None))
+)
+def test_export_event_languages_from_content_locale(
+    client, event, content_locale, expected
+):
+    with scopes_disabled():
+        event.content_locales = ["en", content_locale]
+        event.save()
+        submission = schedule_session(event, None)
+        submission.content_locale = content_locale
+        submission.save()
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (session,) = response.json()["schedule"]["events"]
+    assert session["languages"] == expected
+    validate_event_fields(session)
+
+
+def test_export_event_url_uses_custom_domain(client, event):
+    with scopes_disabled():
+        event.custom_domain = "https://talks.example.org"
+        event.save()
+        submission = schedule_session(event, None)
+        release(event)
+
+    response = client.get(EXPORT_PATH, HTTP_HOST="talks.example.org")
+
+    (session,) = response.json()["schedule"]["events"]
+    assert session["url"] == f"https://talks.example.org/test/talk/{submission.code}/"
+    validate_event_fields(session)
+
+
+def test_export_event_times_in_event_timezone(client, event):
+    with scopes_disabled():
+        event.timezone = "Europe/Berlin"
+        event.date_from = dt.date(2026, 7, 1)
+        event.date_to = dt.date(2026, 7, 2)
+        event.save()
+        event = Event.objects.get(pk=event.pk)
+        schedule_session(event, None, start_hour=23)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (session,) = response.json()["schedule"]["events"]
+    assert session["start"] == "2026-07-01T23:00:00+02:00"
+    assert session["end"] == "2026-07-01T23:30:00+02:00"
+    validate_event_fields(session)
+
+
+def test_export_events_exclude_unconfirmed_and_unreleased(client, event):
+    with scopes_disabled():
+        released = schedule_session(event, None)
+        schedule_session(event, None, start_hour=11, state=SubmissionStates.ACCEPTED)
+        release(event)
+        schedule_session(event, None, start_hour=12)
+
+    response = client.get(EXPORT_PATH)
+
+    assert [session["code"] for session in response.json()["schedule"]["events"]] == [
+        released.code
+    ]
+
+
+@pytest.mark.parametrize("description", (None, {"en": ""}))
+def test_export_break_title_empty_without_description(client, event, description):
+    with scopes_disabled():
+        room = Room.objects.create(event=event, name="Foyer")
+        schedule_break(event, room, description=description)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (lunch,) = response.json()["schedule"]["events"]
+    assert lunch["title"] == ""
+    validate_definition(lunch, "MetaEvent")
+
+
+def test_export_break_title_in_default_locale(client, event):
+    with scopes_disabled():
+        event.locale = "de"
+        event.locales = ["de", "en"]
+        event.save()
+        room = Room.objects.create(event=event, name="Foyer")
+        schedule_break(event, room, description={"en": "Lunch", "de": "Mittag"})
+        release(event)
+
+    response = client.get(EXPORT_PATH, HTTP_ACCEPT_LANGUAGE="en")
+
+    (lunch,) = response.json()["schedule"]["events"]
+    assert lunch["title"] == "Mittag"
+
+
+def count_export_queries(client):
+    with CaptureQueriesContext(connection) as context:
+        client.get(EXPORT_PATH)
+    return len(context.captured_queries)
+
+
+def test_export_events_query_count_independent_of_session_count(client, event):
+    with scopes_disabled():
+        room = Room.objects.create(event=event, name="Hall")
+        track = Track.objects.create(event=event, name="Track", color="#000")
+        schedule_session(event, track, room=room, start_hour=9)
+        schedule_break(event, room, start_hour=10)
+        release(event, "v1")
+    client.get(EXPORT_PATH)
+    few = count_export_queries(client)
+
+    with scopes_disabled():
+        for hour in range(11, 19, 2):
+            schedule_session(event, track, room=room, start_hour=hour)
+            schedule_break(event, room, start_hour=hour + 1, description="Break")
+        release(event, "v2")
+    client.get(EXPORT_PATH)
+    many = count_export_queries(client)
+
+    assert many == few
+
+
+def schema_errors(data):
+    return sorted(
+        (
+            error.json_path,
+            error.message if error.validator == "required" else error.validator,
+            sorted(
+                (sub.schema_path[0], sub.message)
+                for sub in error.context
+                if sub.validator == "required"
+            ),
+        )
+        for error in VALIDATOR.iter_errors(data)
+    )
+
+
+def test_export_with_events_fails_full_schema_only_on_undecided_fields(client, event):
+    with scopes_disabled():
+        room = Room.objects.create(event=event, name="Hall")
+        schedule_session(event, None, room=room)
+        schedule_break(event, room)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    # Assert current partial state of implementation
+    missing = [
+        (0, "'participants' is a required property"),
+        (0, "'type' is a required property"),
+        (1, "'type' is a required property"),
+    ]
+    assert schema_errors(response.json()) == [
+        ("$.schedule", "'persons' is a required property", []),
+        ("$.schedule.events[0]", "'links' is a required property", []),
+        ("$.schedule.events[0]", "oneOf", missing),
+    ]
+
+
+def test_export_wip_omits_unreleased_sessions(orga_client, event):
+    with scopes_disabled():
+        room = Room.objects.create(event=event, name="Hall")
+        schedule_session(event, None, room=room)
+        schedule_break(event, room)
+
+    response = orga_client.get(EXPORT_PATH)
+
+    schedule = response.json()["schedule"]
+    assert schedule["state"] == "DRAFT"
+    assert schedule["events"] == []
+    assert list(VALIDATOR.iter_errors(response.json())) == []
