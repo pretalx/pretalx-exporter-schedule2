@@ -13,7 +13,7 @@ maintainers = [
 ]
 
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["idna"]
 
 [project.optional-dependencies]
 dev = [

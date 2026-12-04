@@ -2593,3 +2593,309 @@ def test_export_with_all_settings_passes_full_schema(client, released_event):
         "days",
     ]
     assert list(VALIDATOR.iter_errors(response.json())) == []
+
+
+def is_uri(value):
+    return jsonschema.Draft7Validator.FORMAT_CHECKER.conforms(value, "uri")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    (
+        ("https://example.org/köln/", "https://example.org/k%C3%B6ln/"),
+        (
+            "https://example.org/?q=köln#köln",
+            "https://example.org/?q=k%C3%B6ln#k%C3%B6ln",
+        ),
+        ("https://exämple.org/", "https://xn--exmple-cua.org/"),
+        ("https://straße.example.org/", "https://xn--strae-oqa.example.org/"),
+        ("https://EXÄMPLE.org/", "https://xn--exmple-cua.org/"),
+        (
+            "https://user@exämple.org:8443/ö",
+            "https://user@xn--exmple-cua.org:8443/%C3%B6",
+        ),
+        (
+            "https://matrix.to/#/#room:example.org",
+            "https://matrix.to/#/%23room:example.org",
+        ),
+        ("https://example.org/100%/", "https://example.org/100%25/"),
+        ("https://example.org/%zz", "https://example.org/%25zz"),
+        (
+            "https://example.org/k%C3%B6ln/köln",
+            "https://example.org/k%C3%B6ln/k%C3%B6ln",
+        ),
+        ("https://example.org/a\tb\nc", "https://example.org/a%09b%0Ac"),
+        ("https://üser:p@ss@example.org/", "https://%C3%BCser:p%40ss@example.org/"),
+    ),
+)
+def test_normalise_uri_fixes_invalid_uri(value, expected):
+    assert not is_uri(value)
+
+    result = exporters.normalise_uri(value)
+
+    assert result == expected
+    assert is_uri(result)
+    assert exporters.normalise_uri(result) == result
+
+
+@pytest.mark.parametrize(
+    "template",
+    (
+        "https://example.org/a{}b",
+        "https://example.org/?a{}b",
+        "https://example.org/#a{}b",
+    ),
+)
+@pytest.mark.parametrize(
+    ("character", "escaped"),
+    (
+        (" ", "%20"),
+        ("[", "%5B"),
+        ("]", "%5D"),
+        ("|", "%7C"),
+        ("{", "%7B"),
+        ("}", "%7D"),
+        ("<", "%3C"),
+        (">", "%3E"),
+        ('"', "%22"),
+        ("\\", "%5C"),
+        ("^", "%5E"),
+        ("`", "%60"),
+    ),
+)
+def test_normalise_uri_escapes_forbidden_character(template, character, escaped):
+    value = template.format(character)
+    assert not is_uri(value)
+
+    result = exporters.normalise_uri(value)
+
+    assert result == template.format(escaped)
+    assert is_uri(result)
+
+
+@pytest.mark.parametrize(
+    "value",
+    (
+        "https://example.org",
+        "https://example.org/",
+        "HTTPS://Example.ORG:8443/a%20b/%c3%b6;c=d?x=1&y=/?#frag/?",
+        "https://example.org/?",
+        "https://example.org/#",
+        "https://example.org/-._~!$&'()*+,;=:@",
+        "https://user:pass@example.org/",
+        "https://xn--exmple-cua.org/",
+        "http://example.org:/",
+        "http://127.0.0.1:8000/",
+        "http://[::1]:8000/",
+        "http://[v1.fe80::a+en1]/",
+        "file:///srv/slides.pdf",
+        "mailto:orga@example.org",
+        "urn:isbn:9780141036144",
+    ),
+)
+def test_normalise_uri_keeps_valid_uri(value):
+    assert is_uri(value)
+
+    assert exporters.normalise_uri(value) == value
+
+
+UNENCODABLE_HOST = f"{'ä' * 60}.example.org"
+
+
+@pytest.mark.parametrize(
+    "value",
+    (
+        "",
+        "not a url",
+        "/test/",
+        "//example.org/",
+        "example.org/a:b",
+        "1https://example.org/",
+        "https://exa mple.org/",
+        "https://ex℀mple.org/",
+        f"https://{UNENCODABLE_HOST}/",
+        "https://example.org:port/",
+        "https://a:b:c/",
+        "https://[::1/",
+        "https://[::1]x/",
+        "https://[::g]/",
+        "https://[fe80::1%25en0]/",
+    ),
+)
+def test_normalise_uri_rejects_unfixable_url(value):
+    assert exporters.normalise_uri(value) is None
+
+
+def test_export_normalises_user_supplied_urls(client, event):
+    with scopes_disabled():
+        event.feature_flags["use_feedback"] = False
+        event.save()
+        Schedule2Settings.objects.create(
+            event=event,
+            website_url="https://exämple.org/",
+            organizer_url="https://example.org/köln/",
+            location_name="CCH",
+            location_url="https://example.org/a|b",
+            location_same_as="https://example.org/100%/\nhttps://example.org/valid",
+            same_as="https://matrix.to/#/#room:example.org",
+            part_of="https://example.org/[1]\nhttps://example.org/k%C3%B6ln/köln",
+        )
+        submission = schedule_session(event, None)
+        add_resource(
+            submission, link="https://example.org/{slides}", description="Slides"
+        )
+        speaker = make_speaker(event, "Ada")
+        add_speaker(submission, speaker)
+        answer(
+            url_question(event, "Chat"),
+            submission,
+            "https://matrix.to/#/#room:example.org",
+        )
+        answer(
+            url_question(event, "Website", target=QuestionTarget.SPEAKER),
+            speaker,
+            "https://exämple.org/ö?ö#ö",
+        )
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    schedule = response.json()["schedule"]
+    conference = schedule["conference"]
+    assert conference["url"] == "https://xn--exmple-cua.org/"
+    assert conference["organizer"]["url"] == "https://example.org/k%C3%B6ln/"
+    assert conference["location"] == {
+        "name": "CCH",
+        "url": "https://example.org/a%7Cb",
+        "sameAs": ["https://example.org/100%25/", "https://example.org/valid"],
+    }
+    assert conference["sameAs"] == ["https://matrix.to/#/%23room:example.org"]
+    assert conference["partOf"] == [
+        "https://example.org/%5B1%5D",
+        "https://example.org/k%C3%B6ln/k%C3%B6ln",
+    ]
+    (session,) = schedule["events"]
+    assert session["links"] == [
+        {"type": "ORIGIN", "url": session["url"]},
+        {"url": "https://example.org/%7Bslides%7D", "title": "Slides"},
+        {"url": "https://matrix.to/#/%23room:example.org", "title": "Chat"},
+    ]
+    (person,) = schedule["persons"]
+    assert person["links"] == [
+        {"url": "https://xn--exmple-cua.org/%C3%B6?%C3%B6#%C3%B6", "title": "Website"}
+    ]
+    assert schema_errors(response.json()) == []
+
+
+def schedule_session_with_media(event):
+    event.logo = "test/img/logo_abc1234.png"
+    event.feature_flags["use_feedback"] = True
+    event.save()
+    submission = schedule_session(event, None)
+    submission.image = "test/submissions/image_abc1234.png"
+    submission.save()
+    add_resource(submission, resource="test/res/slides.pdf", description="Slides")
+    speaker = make_speaker(event, "Ada", avatar=True)
+    add_speaker(submission, speaker)
+    release(event)
+    return submission, speaker
+
+
+@override_settings(MEDIA_URL="https://exämple.org/m/")
+def test_export_normalises_generated_urls(client, event):
+    with scopes_disabled():
+        event.display_settings["html_export_url"] = "https://exämple.org"
+        submission, speaker = schedule_session_with_media(event)
+
+    response = client.get(EXPORT_PATH)
+
+    schedule = response.json()["schedule"]
+    base = "https://xn--exmple-cua.org"
+    assert schedule["baseUrl"] == f"{base}/test/schedule/"
+    assert schedule["conference"]["logo"] == {
+        "type": "Image",
+        "url": f"{base}/m/test/img/logo_abc1234.png",
+    }
+    (session,) = schedule["events"]
+    url = f"{base}/test/talk/{submission.code}/"
+    assert session["url"] == url
+    assert session["image"] == {
+        "type": "Image",
+        "url": f"{base}/m/test/submissions/image_abc1234.png",
+    }
+    assert session["links"] == [
+        {"type": "ORIGIN", "url": url},
+        {"type": "FEEDBACK", "url": f"{url}feedback/"},
+    ]
+    assert session["attachments"] == [
+        {"url": f"{base}/m/test/res/slides.pdf", "title": "Slides"}
+    ]
+    (person,) = schedule["persons"]
+    assert person == {
+        "name": "Ada",
+        "guid": speaker.guid,
+        "url": f"{base}/test/speaker/{speaker.code}/",
+        "avatar": {"type": "Image", "url": f"{base}/m/test/avatars/{speaker.code}.png"},
+    }
+    assert schema_errors(response.json()) == []
+
+
+def test_export_url_falls_back_to_event_page_without_valid_website(
+    client, released_event
+):
+    conference = conference_with_settings(
+        client, released_event, website_url=f"https://{UNENCODABLE_HOST}/"
+    )
+
+    assert conference["url"] == "http://testserver/test/"
+
+
+@override_settings(
+    MEDIA_URL=f"https://{UNENCODABLE_HOST}/m/", SITE_URL=f"https://{UNENCODABLE_HOST}"
+)
+def test_export_drops_urls_without_valid_uri(client, event):
+    broken = f"https://{UNENCODABLE_HOST}/"
+    with scopes_disabled():
+        event.display_settings["html_export_url"] = broken
+        Schedule2Settings.objects.create(
+            event=event,
+            website_url=broken,
+            organizer_url=broken,
+            location_name="CCH",
+            location_url=broken,
+            location_same_as=broken,
+            same_as=f"{broken}\nhttps://example.org/valid",
+            part_of=broken,
+        )
+        submission, speaker = schedule_session_with_media(event)
+        add_resource(submission, link=broken, description="Video")
+        add_resource(submission, link="https://example.org/valid", description="")
+        answer(url_question(event, "Repository"), submission, broken)
+        answer(
+            url_question(event, "Website", target=QuestionTarget.SPEAKER),
+            speaker,
+            broken,
+        )
+    assert exporters.is_valid_url(broken)
+
+    response = client.get(EXPORT_PATH)
+
+    schedule = response.json()["schedule"]
+    assert "baseUrl" not in schedule
+    conference = schedule["conference"]
+    assert "url" not in conference
+    assert "logo" not in conference
+    assert conference["organizer"] == {
+        "name": "superorganiser",
+        "title": "Super Organiser",
+    }
+    assert conference["location"] == {"name": "CCH"}
+    assert conference["sameAs"] == ["https://example.org/valid"]
+    assert "partOf" not in conference
+    (session,) = schedule["events"]
+    assert "image" not in session
+    assert session["links"] == [{"url": "https://example.org/valid"}]
+    assert "attachments" not in session
+    assert session["url"] is None
+    (person,) = schedule["persons"]
+    assert person == {"name": "Ada", "guid": speaker.guid}

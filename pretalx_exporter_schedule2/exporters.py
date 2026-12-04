@@ -1,9 +1,12 @@
 import datetime as dt
+import ipaddress
 import json
+import re
 import uuid
 from collections import defaultdict
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
+import idna
 from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator
 from django.db.models import Q
@@ -68,6 +71,75 @@ def is_valid_url(value):
     return True
 
 
+URI_PARTS = re.compile(
+    r"([A-Za-z][A-Za-z0-9+.-]*):(?://([^/?#]*))?([^#]*)(?:#(.*))?", re.DOTALL
+)
+AUTHORITY_PARTS = re.compile(r"(?:(.*)@)?(\[[^\]]*\]|[^:]*)(:[0-9]*)?", re.DOTALL)
+URI_HOST = re.compile(
+    r"(?:[A-Za-z0-9._~!$&'()*+,;=-]|%[0-9A-Fa-f]{2})*"
+    r"|\[v[0-9A-Fa-f]+\.[A-Za-z0-9._~!$&'()*+,;=:-]+\]"
+)
+URI_UNSAFE = re.compile(r"[^A-Za-z0-9._~!$&'()*+,;=:@/?%-]|%(?![0-9A-Fa-f]{2})")
+
+
+def percent_encode(value):
+    return URI_UNSAFE.sub(lambda match: quote(match.group(), safe=""), value)
+
+
+def is_ipv6_literal(host):
+    try:
+        ipaddress.IPv6Address(host[1:-1])
+    except ValueError:
+        return False
+    # ipaddress accepts zone identifiers, RFC 3986 does not.
+    return "%" not in host
+
+
+def normalise_uri(value):
+    """Return the URL as a valid RFC 3986 URI, or None if there is no way
+    to turn it into one."""
+    if not (match := URI_PARTS.fullmatch(value)):
+        return None
+    scheme, authority, path_and_query, fragment = match.groups()
+    result = f"{scheme}:"
+    if authority is not None:
+        if not (match := AUTHORITY_PARTS.fullmatch(authority)):
+            return None
+        userinfo, host, port = match.groups()
+        if not host.isascii():
+            try:
+                host = idna.encode(host, uts46=True).decode()
+            except UnicodeError:
+                return None
+        if not (URI_HOST.fullmatch(host) or is_ipv6_literal(host)):
+            return None
+        result += "//"
+        if userinfo is not None:
+            result += percent_encode(userinfo).replace("@", "%40") + "@"
+        result += host + (port or "")
+    result += percent_encode(path_and_query)
+    if fragment is not None:
+        result += "#" + percent_encode(fragment)
+    return result
+
+
+def normalise_uris(values):
+    return [uri for value in values if (uri := normalise_uri(value))]
+
+
+def normalise_references(references):
+    return [
+        reference | {"url": url}
+        for reference in references
+        if (url := normalise_uri(reference["url"]))
+    ]
+
+
+def image(url):
+    if url := normalise_uri(url):
+        return {"type": "Image", "url": url}
+
+
 class Schedule2Exporter(ScheduleData):
     requires_released_schedule = False
     public = True
@@ -113,11 +185,8 @@ class Schedule2Exporter(ScheduleData):
             self.event, self.event.date_to + dt.timedelta(days=1), hour=0
         ).isoformat()
         conference["timeZone"] = {"name": self.event.timezone}
-        if self.event.logo:
-            conference["logo"] = {
-                "type": "Image",
-                "url": self._absolute_url(self.event.logo.url),
-            }
+        if self.event.logo and (logo := image(self._absolute_url(self.event.logo.url))):
+            conference["logo"] = logo
         if location := self._get_location():
             conference["location"] = location
         conference["colors"] = {"primary": self.event.visible_primary_color}
@@ -129,7 +198,10 @@ class Schedule2Exporter(ScheduleData):
             if keyword.strip()
         ]:
             conference["keywords"] = keywords
-        conference["url"] = self.settings.website_url or self.event.urls.base.full()
+        if url := normalise_uri(self.settings.website_url) or normalise_uri(
+            self.event.urls.base.full()
+        ):
+            conference["url"] = url
         codes = (language_code(locale) for locale in self.event.content_locales)
         if languages := [code for code in dict.fromkeys(codes) if code]:
             conference["languages"] = languages
@@ -137,9 +209,9 @@ class Schedule2Exporter(ScheduleData):
         if language := language_code(self.event.locale):
             defaults["language"] = language
         conference["organizer"] = self._get_organizer()
-        if same_as := split_lines(self.settings.same_as):
+        if same_as := normalise_uris(split_lines(self.settings.same_as)):
             conference["sameAs"] = same_as
-        if part_of := split_lines(self.settings.part_of):
+        if part_of := normalise_uris(split_lines(self.settings.part_of)):
             conference["partOf"] = part_of
         conference["defaults"] = defaults
         if tracks := self._get_tracks():
@@ -155,8 +227,8 @@ class Schedule2Exporter(ScheduleData):
         location = {
             "name": self.settings.location_name,
             "address": self.settings.location_address,
-            "url": self.settings.location_url,
-            "sameAs": split_lines(self.settings.location_same_as),
+            "url": normalise_uri(self.settings.location_url),
+            "sameAs": normalise_uris(split_lines(self.settings.location_same_as)),
         }
         return {key: value for key, value in location.items() if value}
 
@@ -165,7 +237,7 @@ class Schedule2Exporter(ScheduleData):
             "name": self.settings.organizer_name or self.event.organiser.slug,
             "title": self.settings.organizer_title
             or self.event.organiser.name.localize(self.event.locale),
-            "url": self.settings.organizer_url,
+            "url": normalise_uri(self.settings.organizer_url),
         }
         return {key: value for key, value in organizer.items() if value}
 
@@ -251,16 +323,15 @@ class Schedule2Exporter(ScheduleData):
     def _get_session(self, slot):
         submission = slot.submission
         data = {"guid": str(slot.uuid), "code": submission.code}
-        if submission.image:
-            data["image"] = {
-                "type": "Image",
-                "url": self._absolute_url(submission.image.url),
-            }
+        if submission.image and (
+            session_image := image(self._absolute_url(submission.image.url))
+        ):
+            data["image"] = session_image
         data |= {
             "start": self._local_isoformat(slot.start),
             "end": self._local_isoformat(slot.real_end),
             "room": self._room_reference(slot.room),
-            "url": submission.urls.public.full(),
+            "url": normalise_uri(submission.urls.public.full()),
             "title": submission.title,
             "subtitle": None,
         }
@@ -295,8 +366,9 @@ class Schedule2Exporter(ScheduleData):
             if resource.description:
                 link["title"] = resource.description
             links.append(link)
-        links += self.answer_links["submission"][submission.pk]
-        return links
+        return (
+            normalise_references(links) + self.answer_links["submission"][submission.pk]
+        )
 
     @cached_property
     def answer_links(self):
@@ -325,10 +397,12 @@ class Schedule2Exporter(ScheduleData):
         )
         result = {"submission": defaultdict(list), "speaker": defaultdict(list)}
         for answer in answers:
-            if not is_valid_url(answer.answer):
+            if not (
+                is_valid_url(answer.answer) and (url := normalise_uri(answer.answer))
+            ):
                 continue
             link = {
-                "url": answer.answer,
+                "url": url,
                 "title": answer.question.question.localize(self.event.locale),
             }
             if answer.question.target == QuestionTarget.SPEAKER:
@@ -346,7 +420,7 @@ class Schedule2Exporter(ScheduleData):
             if resource.description:
                 attachment["title"] = resource.description
             attachments.append(attachment)
-        return attachments
+        return normalise_references(attachments)
 
     def _get_break(self, slot):
         title = slot.description.localize(self.event.locale) if slot.description else ""
@@ -393,12 +467,18 @@ class Schedule2Exporter(ScheduleData):
 
     def _get_person(self, speaker):
         data = {"name": self._display_name(speaker), "guid": speaker.guid}
-        if self.is_schedule_public:
-            data["url"] = speaker.urls.public.full()
+        if self.is_schedule_public and (
+            url := normalise_uri(speaker.urls.public.full())
+        ):
+            data["url"] = url
         if speaker.biography:
             data["biography"] = speaker.biography
-        if speaker.avatar_url and self.event.cfp.request_avatar:
-            data["avatar"] = {"type": "Image", "url": speaker.get_avatar_url()}
+        if (
+            speaker.avatar_url
+            and self.event.cfp.request_avatar
+            and (avatar := image(speaker.get_avatar_url()))
+        ):
+            data["avatar"] = avatar
         if links := self.answer_links["speaker"][speaker.pk]:
             data["links"] = links
         return data
@@ -413,14 +493,18 @@ class Schedule2Exporter(ScheduleData):
         return [self._get_person(speaker) for speaker in speakers.values()]
 
     def _get_schedule(self):
-        return {
+        schedule = {
             "version": self.schedule.version or "wip",
             "state": schedule_state(self.schedule),
-            "baseUrl": self.event.urls.schedule.full(),
+        }
+        if base_url := normalise_uri(self.event.urls.schedule.full()):
+            schedule["baseUrl"] = base_url
+        schedule |= {
             "conference": self._get_conference(),
             "events": self._get_events(),
             "persons": self._get_persons(),
         }
+        return schedule
 
     def get_data(self, **kwargs):
         return json.dumps(
