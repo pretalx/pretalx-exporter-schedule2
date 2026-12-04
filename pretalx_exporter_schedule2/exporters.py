@@ -18,7 +18,7 @@ from pretalx.schedule.interfaces.exporters import ScheduleData
 
 from . import __version__ as plugin_version
 from .localization import language_code, localization_map
-from .models import Schedule2Settings
+from .models import Schedule2Settings, split_lines
 
 
 def day_boundary(event, date):
@@ -74,7 +74,9 @@ class Schedule2Exporter(ScheduleData):
             "acronym": self.settings.acronym or self.event.slug,
             "title": self.event.name.localize(self.event.locale),
         }
-        if description := localization_map(self.event.landing_page_text):
+        if description := localization_map(
+            self.settings.description
+        ) or localization_map(self.event.landing_page_text):
             conference["description"] = description
         conference["start"] = day_boundary(self.event, self.event.date_from).isoformat()
         conference["end"] = day_boundary(
@@ -86,20 +88,29 @@ class Schedule2Exporter(ScheduleData):
                 "type": "Image",
                 "url": self._absolute_url(self.event.logo.url),
             }
+        if location := self._get_location():
+            conference["location"] = location
         conference["colors"] = {"primary": self.event.visible_primary_color}
+        if self.settings.background_color:
+            conference["colors"]["background"] = self.settings.background_color
         if keywords := [
             keyword.strip()
             for keyword in self.settings.keywords.split(",")
             if keyword.strip()
         ]:
             conference["keywords"] = keywords
-        conference["url"] = self.event.urls.base.full()
+        conference["url"] = self.settings.website_url or self.event.urls.base.full()
         codes = (language_code(locale) for locale in self.event.content_locales)
         if languages := [code for code in dict.fromkeys(codes) if code]:
             conference["languages"] = languages
         defaults = {"theme": "light"}
         if language := language_code(self.event.locale):
             defaults["language"] = language
+        conference["organizer"] = self._get_organizer()
+        if same_as := split_lines(self.settings.same_as):
+            conference["sameAs"] = same_as
+        if part_of := split_lines(self.settings.part_of):
+            conference["partOf"] = part_of
         conference["defaults"] = defaults
         if tracks := self._get_tracks():
             conference["tracks"] = tracks
@@ -107,6 +118,26 @@ class Schedule2Exporter(ScheduleData):
             conference["rooms"] = rooms
         conference["days"] = self._get_days()
         return conference
+
+    def _get_location(self):
+        if not self.settings.location_name:
+            return None
+        location = {
+            "name": self.settings.location_name,
+            "address": self.settings.location_address,
+            "url": self.settings.location_url,
+            "sameAs": split_lines(self.settings.location_same_as),
+        }
+        return {key: value for key, value in location.items() if value}
+
+    def _get_organizer(self):
+        organizer = {
+            "name": self.settings.organizer_name or self.event.organiser.slug,
+            "title": self.settings.organizer_title
+            or self.event.organiser.name.localize(self.event.locale),
+            "url": self.settings.organizer_url,
+        }
+        return {key: value for key, value in organizer.items() if value}
 
     def _get_tracks(self):
         if not self.event.get_feature_flag("use_tracks"):
@@ -313,6 +344,7 @@ class Schedule2Exporter(ScheduleData):
         return {
             "version": self.schedule.version or "wip",
             "state": schedule_state(self.schedule),
+            "baseUrl": self.event.urls.schedule.full(),
             "conference": self._get_conference(),
             "events": self._get_events(),
             "persons": self._get_persons(),

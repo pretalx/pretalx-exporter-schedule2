@@ -146,6 +146,7 @@ def test_export_rendered_when_plugin_active(client, released_event):
         "schedule": {
             "version": "v1",
             "state": "PUBLISHED",
+            "baseUrl": "http://testserver/test/schedule/",
             "conference": {
                 "acronym": "test",
                 "title": "Fancy testevent",
@@ -155,6 +156,7 @@ def test_export_rendered_when_plugin_active(client, released_event):
                 "colors": {"primary": "#3aa57c"},
                 "url": "http://testserver/test/",
                 "languages": ["en"],
+                "organizer": {"name": "superorganiser", "title": "Super Organiser"},
                 "defaults": {"theme": "light", "language": "en"},
                 "days": [
                     {
@@ -181,6 +183,7 @@ def test_export_rendered_when_plugin_active(client, released_event):
         "colors",
         "url",
         "languages",
+        "organizer",
         "defaults",
         "days",
     ):
@@ -967,7 +970,7 @@ def test_export_state_published_for_current_release(client, released_event):
     schedule = response.json()["schedule"]
     assert schedule["version"] == "v1"
     assert schedule["state"] == "PUBLISHED"
-    assert list(schedule)[:3] == ["version", "state", "conference"]
+    assert list(schedule)[:4] == ["version", "state", "baseUrl", "conference"]
     validate_schedule_field(response.json(), "state")
 
 
@@ -1069,6 +1072,7 @@ def test_export_events_placed_after_conference(client, released_event):
     assert list(response.json()["schedule"]) == [
         "version",
         "state",
+        "baseUrl",
         "conference",
         "events",
         "persons",
@@ -1854,6 +1858,62 @@ def test_export_person_url_uses_custom_domain(client, event):
     assert person["url"] == f"https://talks.example.org/test/speaker/{speaker.code}/"
 
 
+def collect_urls(value, path=""):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield from collect_urls(item, f"{path}.{key}" if path else key)
+    elif isinstance(value, list):
+        for item in value:
+            suffix = f"[{item.get('type', '')}]" if path.endswith(".links") else "[]"
+            yield from collect_urls(item, path + suffix)
+    elif isinstance(value, str) and value.startswith(("http://", "https://")):
+        yield path, value
+
+
+def test_export_every_internal_url_uses_custom_domain(client, event):
+    with scopes_disabled():
+        event.custom_domain = "https://talks.example.org"
+        event.logo = "test/img/logo_abc1234.png"
+        event.feature_flags["use_feedback"] = True
+        event.save()
+        submission = schedule_session(event, None)
+        submission.image = "test/submissions/image_abc1234.png"
+        submission.save()
+        add_resource(submission, resource="test/res/slides.pdf", description="Slides")
+        add_resource(submission, link="https://example.org/video", description="Video")
+        speaker = make_speaker(event, "Ada", biography="Bio", avatar=True)
+        add_speaker(submission, speaker)
+        release(event)
+
+    response = client.get(EXPORT_PATH, HTTP_HOST="talks.example.org")
+
+    data = response.json()
+    del data["generator"], data["$schema"]
+    urls = [
+        (path, url)
+        for path, url in collect_urls(data)
+        if url != "https://example.org/video"
+    ]
+    assert {path for path, _ in urls} == {
+        "schedule.baseUrl",
+        "schedule.conference.url",
+        "schedule.conference.logo.url",
+        "schedule.events[].url",
+        "schedule.events[].image.url",
+        "schedule.events[].links[ORIGIN].url",
+        "schedule.events[].links[FEEDBACK].url",
+        "schedule.events[].attachments[].url",
+        "schedule.persons[].url",
+        "schedule.persons[].avatar.url",
+    }
+    wrong_host = [
+        (path, url)
+        for path, url in urls
+        if not url.startswith("https://talks.example.org/")
+    ]
+    assert wrong_host == []
+
+
 def count_export_queries(client):
     with CaptureQueriesContext(connection) as context:
         client.get(EXPORT_PATH)
@@ -1950,3 +2010,224 @@ def test_export_wip_includes_confirmed_sessions_but_no_breaks(orga_client, event
     assert [item["title"] for item in schedule["events"]] == [confirmed.title]
     assert [person["name"] for person in schedule["persons"]] == ["Ada"]
     assert schema_errors(response.json()) == []
+
+
+def conference_with_settings(client, event, **settings):
+    with scopes_disabled():
+        Schedule2Settings.objects.create(event=event, **settings)
+    return client.get(EXPORT_PATH).json()["schedule"]["conference"]
+
+
+def test_export_url_from_website_setting(client, released_event):
+    response_data = {
+        "schedule": {
+            "conference": conference_with_settings(
+                client, released_event, website_url="https://example.org/conf/"
+            )
+        }
+    }
+
+    assert response_data["schedule"]["conference"]["url"] == "https://example.org/conf/"
+    validate_conference_field(response_data, "url")
+
+
+def test_export_url_falls_back_to_event_page(client, released_event):
+    conference = conference_with_settings(client, released_event, website_url="")
+
+    assert conference["url"] == "http://testserver/test/"
+
+
+def test_export_description_from_setting_overrides_landing_page(client, released_event):
+    with scopes_disabled():
+        released_event.landing_page_text = "Long landing page"
+        released_event.save()
+
+    conference = conference_with_settings(
+        client,
+        released_event,
+        description={"en": "Short", "de-formal": "Kurz", "fr": ""},
+    )
+
+    assert conference["description"] == {"en": "Short", "de": "Kurz"}
+    validate_conference_field({"schedule": {"conference": conference}}, "description")
+
+
+@pytest.mark.parametrize("description", (None, "", {"en": "", "de": ""}))
+def test_export_description_falls_back_to_landing_page(
+    client, released_event, description
+):
+    with scopes_disabled():
+        released_event.landing_page_text = {"en": "Long landing page"}
+        released_event.save()
+
+    conference = conference_with_settings(
+        client, released_event, description=description
+    )
+
+    assert conference["description"] == {"en": "Long landing page"}
+
+
+def test_export_colors_background_from_setting(client, released_event):
+    conference = conference_with_settings(
+        client, released_event, background_color="#123"
+    )
+
+    assert conference["colors"] == {"primary": "#3aa57c", "background": "#123"}
+    validate_conference_field({"schedule": {"conference": conference}}, "colors")
+
+
+def test_export_organizer_from_settings(client, released_event):
+    conference = conference_with_settings(
+        client,
+        released_event,
+        organizer_name="CCC",
+        organizer_title="Chaos Computer Club e.V.",
+        organizer_url="https://ccc.de/",
+    )
+
+    assert conference["organizer"] == {
+        "name": "CCC",
+        "title": "Chaos Computer Club e.V.",
+        "url": "https://ccc.de/",
+    }
+    validate_conference_field({"schedule": {"conference": conference}}, "organizer")
+
+
+def test_export_organizer_defaults_to_organiser_slug_and_name(client, released_event):
+    with scopes_disabled():
+        released_event.locale_array = "de,en"
+        released_event.locale = "de"
+        released_event.save()
+        organiser = released_event.organiser
+        organiser.name = {"en": "Super Organiser", "de": "Super-Veranstalter"}
+        organiser.save()
+
+    conference = conference_with_settings(
+        client, released_event, organizer_url="https://example.org/"
+    )
+
+    assert conference["organizer"] == {
+        "name": "superorganiser",
+        "title": "Super-Veranstalter",
+        "url": "https://example.org/",
+    }
+    validate_conference_field({"schedule": {"conference": conference}}, "organizer")
+
+
+def test_export_organizer_settings_override_defaults(client, released_event):
+    conference = conference_with_settings(
+        client, released_event, organizer_name="SO", organizer_title="Super Org e.V."
+    )
+
+    assert conference["organizer"] == {"name": "SO", "title": "Super Org e.V."}
+
+
+def test_export_location_from_settings(client, released_event):
+    conference = conference_with_settings(
+        client,
+        released_event,
+        location_name="CCH",
+        location_address="Congressplatz 1\n20355 Hamburg",
+        location_url="https://cch.de/",
+        location_same_as=(
+            " https://www.openstreetmap.org/relation/2554571 \n\n"
+            "https://www.wikidata.org/wiki/Q896114\n"
+        ),
+    )
+
+    assert conference["location"] == {
+        "name": "CCH",
+        "address": "Congressplatz 1\n20355 Hamburg",
+        "url": "https://cch.de/",
+        "sameAs": [
+            "https://www.openstreetmap.org/relation/2554571",
+            "https://www.wikidata.org/wiki/Q896114",
+        ],
+    }
+    validate_conference_field({"schedule": {"conference": conference}}, "location")
+
+
+def test_export_location_with_name_only(client, released_event):
+    conference = conference_with_settings(client, released_event, location_name="CCH")
+
+    assert conference["location"] == {"name": "CCH"}
+    validate_conference_field({"schedule": {"conference": conference}}, "location")
+
+
+def test_export_location_omitted_without_name(client, released_event):
+    conference = conference_with_settings(
+        client, released_event, location_address="Somewhere"
+    )
+
+    assert "location" not in conference
+
+
+def test_export_same_as_and_part_of_split_on_lines(client, released_event):
+    conference = conference_with_settings(
+        client,
+        released_event,
+        same_as="https://www.wikidata.org/wiki/Q1\n \n",
+        part_of="https://www.wikidata.org/wiki/Q2\r\nhttps://www.wikidata.org/wiki/Q3",
+    )
+
+    assert conference["sameAs"] == ["https://www.wikidata.org/wiki/Q1"]
+    assert conference["partOf"] == [
+        "https://www.wikidata.org/wiki/Q2",
+        "https://www.wikidata.org/wiki/Q3",
+    ]
+    data = {"schedule": {"conference": conference}}
+    validate_conference_field(data, "sameAs")
+    validate_conference_field(data, "partOf")
+
+
+def test_export_same_as_and_part_of_omitted_when_blank(client, released_event):
+    conference = conference_with_settings(
+        client, released_event, same_as=" \n", part_of=""
+    )
+
+    assert "sameAs" not in conference
+    assert "partOf" not in conference
+
+
+def test_export_with_all_settings_passes_full_schema(client, released_event):
+    with scopes_disabled():
+        Schedule2Settings.objects.create(
+            event=released_event,
+            acronym="fancy-2026-summer",
+            keywords="a, b",
+            website_url="https://example.org/",
+            description={"en": "Short"},
+            background_color="#000000",
+            organizer_name="CCC",
+            organizer_title="Chaos Computer Club e.V.",
+            organizer_url="https://ccc.de/",
+            location_name="CCH",
+            location_address="Congressplatz 1",
+            location_url="https://cch.de/",
+            location_same_as="https://www.wikidata.org/wiki/Q896114",
+            same_as="https://www.wikidata.org/wiki/Q1",
+            part_of="https://www.wikidata.org/wiki/Q2",
+        )
+
+    response = client.get(EXPORT_PATH)
+
+    conference = response.json()["schedule"]["conference"]
+    assert list(conference) == [
+        "acronym",
+        "title",
+        "description",
+        "start",
+        "end",
+        "timeZone",
+        "location",
+        "colors",
+        "keywords",
+        "url",
+        "languages",
+        "organizer",
+        "sameAs",
+        "partOf",
+        "defaults",
+        "days",
+    ]
+    assert list(VALIDATOR.iter_errors(response.json())) == []

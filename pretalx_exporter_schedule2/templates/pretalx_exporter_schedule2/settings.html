@@ -1,4 +1,5 @@
 {% extends "orga/base.html" %}
+{% load form_errors %}
 {% load i18n %}
 
 {% block extra_title %}Schedule2 Settings ::
@@ -6,5 +7,15 @@
 
 {% block content %}
     <h2 class="page-heading">Schedule2 Settings</h2>
-    {% include "orga/includes/base_form.html" %}
+    <form method="post">
+        {% csrf_token %}
+        {% form_errors form %}
+        {% for legend, fields in form.fieldsets %}
+            <fieldset>
+                <legend>{{ legend }}</legend>
+                {% for field in fields %}{{ field.as_field_group }}{% endfor %}
+            </fieldset>
+        {% endfor %}
+        {% include "orga/includes/submit_row.html" %}
+    </form>
 {% endblock content %}

@@ -15,15 +15,40 @@ def test_orga_can_access_settings(orga_client, event):
 
 
 @pytest.mark.django_db
+def test_orga_settings_page_renders_fieldsets(orga_client, event):
+    response = orga_client.get(reverse(SETTINGS_URL_NAME, kwargs={"event": event.slug}))
+    content = response.content.decode()
+    for legend in ("Event", "Organiser", "Venue", "Linked data"):
+        assert f"<legend>{legend}</legend>" in content
+    assert "Defaults to the organiser name in pretalx (Super Organiser)." in content
+
+
+@pytest.mark.django_db
 def test_orga_can_save_settings(orga_client, event):
     url = reverse(SETTINGS_URL_NAME, kwargs={"event": event.slug})
-    response = orga_client.post(
-        url, {"acronym": "democon-2026-summer", "keywords": "a, b"}, follow=True
-    )
+    data = {
+        "acronym": "democon-2026-summer",
+        "keywords": "a, b",
+        "website_url": "https://example.org/",
+        "description_0": "Short description",
+        "background_color": "#00ff00",
+        "organizer_name": "CCC",
+        "organizer_title": "Chaos Computer Club e.V.",
+        "organizer_url": "https://ccc.de/",
+        "location_name": "CCH",
+        "location_address": "Congressplatz 1\n20355 Hamburg",
+        "location_url": "https://cch.de/",
+        "location_same_as": "https://www.wikidata.org/wiki/Q896114",
+        "same_as": "https://www.wikidata.org/wiki/Q1",
+        "part_of": "https://www.wikidata.org/wiki/Q2\nhttps://www.wikidata.org/wiki/Q3",
+    }
+    response = orga_client.post(url, data, follow=True)
     assert response.status_code == 200
     settings = Schedule2Settings.objects.get(event=event)
-    assert settings.acronym == "democon-2026-summer"
-    assert settings.keywords == "a, b"
+    for field, value in data.items():
+        if field != "description_0":
+            assert getattr(settings, field) == value
+    assert settings.description.data == {"en": "Short description"}
 
 
 @pytest.mark.django_db
@@ -42,3 +67,37 @@ def test_reviewer_cannot_access_settings(review_client, event):
         reverse(SETTINGS_URL_NAME, kwargs={"event": event.slug})
     )
     assert response.status_code == 404
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "field", ("location_address", "location_url", "location_same_as")
+)
+def test_orga_cannot_save_venue_details_without_name(orga_client, event, field):
+    url = reverse(SETTINGS_URL_NAME, kwargs={"event": event.slug})
+    response = orga_client.post(url, {field: "https://example.org/"})
+    assert response.status_code == 200
+    assert response.context["form"].errors[field]
+    assert getattr(Schedule2Settings.objects.get(event=event), field) == ""
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("field", ("same_as", "part_of", "location_same_as"))
+def test_orga_cannot_save_invalid_uri_list(orga_client, event, field):
+    url = reverse(SETTINGS_URL_NAME, kwargs={"event": event.slug})
+    response = orga_client.post(
+        url, {"location_name": "CCH", field: "https://example.org/\nnot a url\n"}
+    )
+    assert response.status_code == 200
+    assert "not a url" in str(response.context["form"].errors[field])
+    assert getattr(Schedule2Settings.objects.get(event=event), field) == ""
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("color", ("green", "#00ff0", "00ff00", "#00ff00 "))
+def test_orga_cannot_save_invalid_background_color(orga_client, event, color):
+    url = reverse(SETTINGS_URL_NAME, kwargs={"event": event.slug})
+    response = orga_client.post(url, {"background_color": color})
+    assert response.status_code == 200
+    assert response.context["form"].errors["background_color"]
+    assert Schedule2Settings.objects.get(event=event).background_color == ""

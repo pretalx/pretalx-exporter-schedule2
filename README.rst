@@ -23,12 +23,17 @@ Additional settings
 ~~~~~~~~~~~~~~~~~~~
 
 - The short form of the event name used in the URL (``conference.acronym`` in the export) must according to schedule2 be at least three characters long (ours may be shorter), and must not contain dots or hyphens (which ours may and often do), except for a leading hyphen or a year suffix like ``-2026``. If the pretalx short form does not conform to spec, organisers must set a value in the exporter settings before being able to use the exporter.
-- As pretalx has no setting similar to the ``conference.keywords`` offered in the exporter, you can set keywords in the settings form.
+- schedule2 includes fields that pretalx does not have. The following fields are instead offered as exporter settings:
+    - ``conference.keywords``
+    - Organiser fields: name, short form, URL
+    - Main event website
+    - Venue: name, address, URLs
+    - Background colour
+    - Description (defaults to landing page text, but offered as setting as that is probably not the text users want to export)
 
 Limitations in pretalx
 ~~~~~~~~~~~~~~~~~~~~~~
-- In ``conference.colors``, the spec permits the values ``primary`` and ``background``. pretalx has no setting for a background colour, so the exporter only sets the primary colour.
-- Likewise, track colours can be exported as ``tracks.colors.light`` and ``tracks.colors.dark``. Tracks in pretalx have a single colour meant to work well in light and dark mode, so the exporter sets this colour in both slots.
+- Track colours can be exported as ``tracks.colors.light`` and ``tracks.colors.dark``. Tracks in pretalx have a single colour meant to work well in light and dark mode, so the exporter sets this colour in both slots.
 - ``conference.defaults.theme`` is always ``light``, as pretalx public pages have no dark mode. If you want consumers of your export to use dark mode, please edit the exported file.
 - schedule2 requires a slug (that is, a short form used in URLs) for tracks and rooms that is meant to be permanent. As these values can change in pretalx, we cannot use them to derive the slug, so the exporter uses the internal ID with a prefix (to meet length requirements), e.g. ``track-<internal-ID>``.
 - For rooms, schedule2 contains fields for ``type``, ``stream``, ``features``, and ``parent``, which pretalx does not support.
