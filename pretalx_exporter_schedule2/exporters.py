@@ -30,6 +30,8 @@ from . import __version__ as plugin_version
 from .localization import language_code, localization_map
 from .models import Schedule2Settings, export_acronym, split_lines
 
+SCHEMA_VERSION = "beta-1"
+
 
 def day_boundary(event, date, hour=DAY_START_HOUR):
     return make_aware(dt.datetime.combine(date, dt.time(hour=hour)), event.tz)
@@ -428,6 +430,7 @@ class Schedule2Exporter(ScheduleData):
                     "name": "pretalx",
                     "version": pretalx_version,
                     "url": "https://github.com/pretalx/pretalx",
+                    "schema_version": SCHEMA_VERSION,
                     "plugin": {
                         "name": "pretalx-exporter-schedule2",
                         "version": plugin_version,

@@ -134,6 +134,10 @@ def test_schema2_is_up_to_date():
     )
 
 
+def test_schema_version_matches_vendored_schema():
+    assert SCHEMA["version"] == exporters.SCHEMA_VERSION
+
+
 def test_export_rendered_when_plugin_active(client, released_event):
     response = client.get(EXPORT_PATH)
 
@@ -145,6 +149,7 @@ def test_export_rendered_when_plugin_active(client, released_event):
             "name": "pretalx",
             "version": pretalx_version,
             "url": "https://github.com/pretalx/pretalx",
+            "schema_version": exporters.SCHEMA_VERSION,
             "plugin": {
                 "name": "pretalx-exporter-schedule2",
                 "version": plugin_version,
