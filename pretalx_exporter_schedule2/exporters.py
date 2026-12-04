@@ -1,13 +1,16 @@
 import datetime as dt
 import json
+import uuid
 from urllib.parse import urljoin
 
 from django.utils.functional import cached_property
 from django.utils.timezone import make_aware
+from django.utils.translation import gettext, override
 from django.utils.translation import gettext_lazy as _
 from i18nfield.utils import I18nJSONEncoder
 
 from pretalx import __version__ as pretalx_version
+from pretalx.common.models.settings import GlobalSettings
 from pretalx.common.text.xml import strip_control_characters_deep
 from pretalx.schedule.domain.queries.schedule import DAY_START_HOUR
 from pretalx.schedule.interfaces.exporters import ScheduleData
@@ -80,7 +83,7 @@ class Schedule2Exporter(ScheduleData):
         if self.event.logo:
             conference["logo"] = {
                 "type": "Image",
-                "url": urljoin(self.metadata["base_url"], self.event.logo.url),
+                "url": self._absolute_url(self.event.logo.url),
             }
         conference["colors"] = {"primary": self.event.visible_primary_color}
         if keywords := [
@@ -165,6 +168,13 @@ class Schedule2Exporter(ScheduleData):
     def _local_isoformat(self, value):
         return value.astimezone(self.event.tz).isoformat()
 
+    @cached_property
+    def instance_identifier(self):
+        return GlobalSettings().get_instance_identifier()
+
+    def _absolute_url(self, url):
+        return urljoin(self.metadata["base_url"], url)
+
     def _room_reference(self, room):
         return {
             "guid": str(room.uuid),
@@ -174,9 +184,13 @@ class Schedule2Exporter(ScheduleData):
 
     def _get_session(self, slot):
         submission = slot.submission
-        data = {
-            "guid": str(slot.uuid),
-            "code": submission.code,
+        data = {"guid": str(slot.uuid), "code": submission.code}
+        if submission.image:
+            data["image"] = {
+                "type": "Image",
+                "url": self._absolute_url(submission.image.url),
+            }
+        data |= {
             "start": self._local_isoformat(slot.start),
             "end": self._local_isoformat(slot.real_end),
             "room": self._room_reference(slot.room),
@@ -191,14 +205,30 @@ class Schedule2Exporter(ScheduleData):
         data["abstract"] = submission.abstract or None
         if submission.description:
             data["description"] = submission.description
+        if attachments := self._get_attachments(submission):
+            data["attachments"] = attachments
         return data
 
+    def _get_attachments(self, submission):
+        attachments = []
+        for resource in submission.public_resources:
+            if resource.link:
+                continue
+            attachment = {"url": self._absolute_url(resource.resource.url)}
+            if resource.description:
+                attachment["title"] = resource.description
+            attachments.append(attachment)
+        return attachments
+
     def _get_break(self, slot):
+        title = slot.description.localize(self.event.locale) if slot.description else ""
+        if not title:
+            with override(self.event.locale):
+                title = gettext("Break")
         return {
             "type": "BREAK",
-            "title": (
-                slot.description.localize(self.event.locale) if slot.description else ""
-            ),
+            "title": title,
+            "guid": str(uuid.uuid5(self.instance_identifier, f"break:{slot.pk}")),
             "start": self._local_isoformat(slot.start),
             "end": self._local_isoformat(slot.real_end),
             "room": self._room_reference(slot.room),

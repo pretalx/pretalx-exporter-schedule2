@@ -12,20 +12,23 @@ from django.db import connection
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils.timezone import make_aware
+from django.utils.translation import get_language
 from django_scopes import scopes_disabled
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
 from pretalx import __version__ as pretalx_version
+from pretalx.common.models.settings import GlobalSettings
 from pretalx.event.domain.plugins import disable_plugin
 from pretalx.event.models import Event
 from pretalx.schedule.domain.release import freeze_schedule
 from pretalx.schedule.enums import SlotType
 from pretalx.schedule.models import Room, TalkSlot
 from pretalx.submission.enums import SubmissionStates
-from pretalx.submission.models import Submission, Track
+from pretalx.submission.models import Resource, Submission, Track
 
 from pretalx_exporter_schedule2 import __version__ as plugin_version
+from pretalx_exporter_schedule2 import exporters
 from pretalx_exporter_schedule2.exporters import schedule_state
 from pretalx_exporter_schedule2.models import Schedule2Settings
 
@@ -1015,6 +1018,7 @@ def test_export_events_session_and_break(client, event):
         schedule_break(event, room, description={"en": "Lunch", "de": "Mittag"})
         release(event)
         slot = current_slot(submission)
+        break_slot = event.current_schedule.talks.get(submission__isnull=True)
 
     response = client.get(EXPORT_PATH)
 
@@ -1037,6 +1041,7 @@ def test_export_events_session_and_break(client, event):
     assert lunch == {
         "type": "BREAK",
         "title": "Lunch",
+        "guid": str(break_guid(break_slot)),
         "start": f"{date}T13:00:00+00:00",
         "end": f"{date}T13:30:00+00:00",
         "room": room_reference,
@@ -1298,7 +1303,7 @@ def test_export_events_exclude_unconfirmed_and_unreleased(client, event):
 
 
 @pytest.mark.parametrize("description", (None, {"en": ""}))
-def test_export_break_title_empty_without_description(client, event, description):
+def test_export_break_title_falls_back_without_description(client, event, description):
     with scopes_disabled():
         room = Room.objects.create(event=event, name="Foyer")
         schedule_break(event, room, description=description)
@@ -1307,8 +1312,114 @@ def test_export_break_title_empty_without_description(client, event, description
     response = client.get(EXPORT_PATH)
 
     (lunch,) = response.json()["schedule"]["events"]
-    assert lunch["title"] == ""
+    assert lunch["title"] == "Break"
     validate_definition(lunch, "MetaEvent")
+
+
+def test_export_break_title_fallback_in_default_locale(client, event, monkeypatch):
+    monkeypatch.setattr(
+        exporters, "gettext", lambda message: f"{get_language()}:{message}"
+    )
+    with scopes_disabled():
+        event.locale = "de"
+        event.locales = ["de", "en"]
+        event.save()
+        room = Room.objects.create(event=event, name="Foyer")
+        schedule_break(event, room)
+        release(event)
+
+    response = client.get(EXPORT_PATH, HTTP_ACCEPT_LANGUAGE="en")
+
+    (lunch,) = response.json()["schedule"]["events"]
+    assert lunch["title"] == "de:Break"
+
+
+def break_guid(slot):
+    return uuid.uuid5(GlobalSettings().get_instance_identifier(), f"break:{slot.pk}")
+
+
+def test_export_break_guid_changes_with_release(client, event):
+    with scopes_disabled():
+        room = Room.objects.create(event=event, name="Foyer")
+        schedule_break(event, room)
+        release(event, "v1")
+        first_slot = event.current_schedule.talks.get()
+        release(event, "v2")
+        second_slot = event.current_schedule.talks.get()
+
+    old = client.get("/test/schedule/v/v1/export/schedule2.json").json()
+    new = client.get(EXPORT_PATH).json()
+    new_again = client.get(EXPORT_PATH).json()
+
+    (old_break,) = old["schedule"]["events"]
+    (new_break,) = new["schedule"]["events"]
+    assert new_again["schedule"]["events"] == [new_break]
+    assert old_break["guid"] == str(break_guid(first_slot))
+    assert new_break["guid"] == str(break_guid(second_slot))
+    assert old_break["guid"] != new_break["guid"]
+    assert uuid.UUID(new_break["guid"]).version == 5
+    validate_definition(new_break, "MetaEvent")
+
+
+def test_export_event_image_with_absolute_url(client, event):
+    with scopes_disabled():
+        submission = schedule_session(event, None)
+        submission.image = "test/submissions/image_abc1234.png"
+        submission.save()
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (session,) = response.json()["schedule"]["events"]
+    assert session["image"] == {
+        "type": "Image",
+        "url": "http://testserver/media/test/submissions/image_abc1234.png",
+    }
+    assert list(session)[:3] == ["guid", "code", "image"]
+    validate_event_fields(session)
+
+
+def add_resource(submission, *, resource=None, link=None, **kwargs):
+    return Resource.objects.create(
+        submission=submission, resource=resource, link=link, **kwargs
+    )
+
+
+def test_export_event_attachments_are_public_files(client, event):
+    with scopes_disabled():
+        submission = schedule_session(event, None)
+        add_resource(submission, resource="test/res/slides.pdf", description="Slides")
+        add_resource(submission, resource="test/res/paper.pdf", description="")
+        add_resource(
+            submission,
+            resource="test/res/secret.pdf",
+            description="Secret",
+            is_public=False,
+        )
+        add_resource(submission, link="https://example.org/", description="Link")
+        add_resource(submission, resource="None", description="Broken")
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (session,) = response.json()["schedule"]["events"]
+    assert sorted(session["attachments"], key=lambda item: item["url"]) == [
+        {"url": "http://testserver/media/test/res/paper.pdf"},
+        {"url": "http://testserver/media/test/res/slides.pdf", "title": "Slides"},
+    ]
+    validate_event_fields(session)
+
+
+def test_export_event_attachments_omitted_with_only_links(client, event):
+    with scopes_disabled():
+        submission = schedule_session(event, None)
+        add_resource(submission, link="https://example.org/", description="Link")
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (session,) = response.json()["schedule"]["events"]
+    assert "attachments" not in session
 
 
 def test_export_break_title_in_default_locale(client, event):
@@ -1344,7 +1455,10 @@ def test_export_events_query_count_independent_of_session_count(client, event):
 
     with scopes_disabled():
         for hour in range(11, 19, 2):
-            schedule_session(event, track, room=room, start_hour=hour)
+            submission = schedule_session(event, track, room=room, start_hour=hour)
+            submission.image = "test/submissions/image.png"
+            submission.save()
+            add_resource(submission, resource="test/res/slides.pdf", description="")
             schedule_break(event, room, start_hour=hour + 1, description="Break")
         release(event, "v2")
     client.get(EXPORT_PATH)
