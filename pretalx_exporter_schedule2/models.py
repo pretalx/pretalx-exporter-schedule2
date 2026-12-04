@@ -37,7 +37,7 @@ class Schedule2Settings(models.Model):
         validators=[RegexValidator(ACRONYM_PATTERN)],
         verbose_name=_("Acronym"),
         help_text=_(
-            "Identifies the event in schedule2 exports. Defaults to the event short form. You have to set this to an override value if your event short form contains a dot or hyphen, as schedule2 does not permit these in its acronym field."
+            "Identifies the event in schedule2 exports. Defaults to the event short form ({event_slug})."
         ),
     )
     keywords = models.CharField(
@@ -49,9 +49,7 @@ class Schedule2Settings(models.Model):
     website_url = models.URLField(
         blank=True,
         verbose_name=_("Website"),
-        help_text=_(
-            "URL to the conference public website. Defaults to the event page in pretalx."
-        ),
+        help_text=_("URL to the conference public website. Defaults to {event_url}."),
     )
     description = I18nTextField(
         null=True,

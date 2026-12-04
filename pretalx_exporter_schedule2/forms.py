@@ -1,10 +1,12 @@
+import re
+
 from django import forms
 from django.utils.translation import gettext_lazy as _
 from i18nfield.forms import I18nModelForm
 
 from pretalx.common.forms.fields import ColorField
 
-from .models import Schedule2Settings
+from .models import ACRONYM_PATTERN, Schedule2Settings
 
 FIELDSETS = (
     (
@@ -23,8 +25,16 @@ LOCATION_DETAIL_FIELDS = ("location_address", "location_url", "location_same_as"
 
 class Schedule2SettingsForm(I18nModelForm):
     def __init__(self, *args, event=None, **kwargs):
-        self.instance, _ = Schedule2Settings.objects.get_or_create(event=event)
+        self.instance, _created = Schedule2Settings.objects.get_or_create(event=event)
         super().__init__(*args, **kwargs, instance=self.instance, locales=event.locales)
+        if re.fullmatch(ACRONYM_PATTERN, event.slug):
+            self._format_help_text("acronym", event_slug=event.slug)
+        else:
+            self.fields["acronym"].required = True
+            self.fields["acronym"].help_text = _(
+                "Identifies the event in schedule2 exports. Your event short form ({event_slug}) does not fit the schedule2 rules for acronyms (lowercase letters, digits and underscores, at least three characters), so you need to set an acronym here."
+            ).format(event_slug=event.slug)
+        self._format_help_text("website_url", event_url=event.urls.base.full())
         organiser = event.organiser
         for name in ("organizer_name", "organizer_title"):
             field = self.fields[name]
@@ -32,6 +42,10 @@ class Schedule2SettingsForm(I18nModelForm):
                 organiser_slug=organiser.slug,
                 organiser_name=organiser.name.localize(event.locale),
             )
+
+    def _format_help_text(self, name, **kwargs):
+        field = self.fields[name]
+        field.help_text = str(field.help_text).format(**kwargs)
 
     @property
     def fieldsets(self):

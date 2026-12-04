@@ -1,5 +1,6 @@
 import pytest
 from django.urls import reverse
+from django_scopes import scopes_disabled
 
 from pretalx_exporter_schedule2.models import Schedule2Settings
 
@@ -101,3 +102,37 @@ def test_orga_cannot_save_invalid_background_color(orga_client, event, color):
     assert response.status_code == 200
     assert response.context["form"].errors["background_color"]
     assert Schedule2Settings.objects.get(event=event).background_color == ""
+
+
+@pytest.mark.django_db
+def test_orga_settings_help_texts_show_actual_defaults(orga_client, event):
+    response = orga_client.get(reverse(SETTINGS_URL_NAME, kwargs={"event": event.slug}))
+    content = response.content.decode()
+    assert f"Defaults to the event short form ({event.slug})." in content
+    assert f"Defaults to {event.urls.base.full()}." in content
+
+
+@pytest.mark.django_db
+def test_orga_can_save_without_acronym_when_slug_fits(orga_client, event):
+    url = reverse(SETTINGS_URL_NAME, kwargs={"event": event.slug})
+    response = orga_client.post(url, {"acronym": ""}, follow=True)
+    assert response.status_code == 200
+    assert "acronym" not in response.context["form"].errors
+
+
+@pytest.mark.django_db
+def test_orga_must_set_acronym_when_slug_fails_pattern(orga_client, event):
+    with scopes_disabled():
+        event.slug = "my-event"
+        event.save()
+    url = reverse(SETTINGS_URL_NAME, kwargs={"event": event.slug})
+
+    page = orga_client.get(url).content.decode()
+    assert "Your event short form (my-event) does not fit" in page
+
+    response = orga_client.post(url, {"acronym": ""})
+    assert response.context["form"].errors["acronym"]
+
+    response = orga_client.post(url, {"acronym": "myevent"}, follow=True)
+    assert "acronym" not in response.context["form"].errors
+    assert Schedule2Settings.objects.get(event=event).acronym == "myevent"
