@@ -22,8 +22,9 @@ from pretalx.common.models.settings import GlobalSettings
 from pretalx.event.domain.plugins import disable_plugin
 from pretalx.event.models import Event
 from pretalx.schedule.domain.release import freeze_schedule
-from pretalx.schedule.enums import SlotType
-from pretalx.schedule.models import Room, TalkSlot
+from pretalx.schedule.domain.slot import create_slot, move_slot
+from pretalx.schedule.models import Room
+from pretalx.submission.domain.submission import update_talk_slots
 from pretalx.submission.enums import SubmissionStates
 from pretalx.submission.models import Resource, Submission, Track
 
@@ -599,14 +600,14 @@ def schedule_session(
         state=state,
         track=track,
     )
+    update_talk_slots(submission)
     start = make_aware(
         dt.datetime.combine(event.date_from, dt.time(hour=start_hour)), event.tz
     )
-    TalkSlot.objects.create(
-        submission=submission,
-        schedule=event.wip_schedule,
+    move_slot(
+        submission.slots.get(schedule=event.wip_schedule),
+        start,
         room=room,
-        start=start,
         end=start + dt.timedelta(minutes=30),
     )
     return submission
@@ -780,13 +781,8 @@ def schedule_break(event, room, *, start_hour=13, description=None):
     start = make_aware(
         dt.datetime.combine(event.date_from, dt.time(hour=start_hour)), event.tz
     )
-    TalkSlot.objects.create(
-        schedule=event.wip_schedule,
-        room=room,
-        slot_type=SlotType.BREAK,
-        start=start,
-        end=start + dt.timedelta(minutes=30),
-        description=description,
+    create_slot(
+        schedule=event.wip_schedule, room=room, start=start, description=description
     )
 
 
@@ -1025,18 +1021,24 @@ def test_export_events_session_and_break(client, event):
     session, lunch = response.json()["schedule"]["events"]
     date = event.date_from.isoformat()
     room_reference = {"guid": str(room.uuid), "slug": f"room-{room.pk}", "name": "Hall"}
+    url = f"http://testserver/test/talk/{submission.code}/"
     assert session == {
         "guid": str(slot.uuid),
         "code": submission.code,
         "start": f"{date}T10:00:00+00:00",
         "end": f"{date}T10:30:00+00:00",
         "room": room_reference,
-        "url": f"http://testserver/test/talk/{submission.code}/",
+        "url": url,
         "title": "Session 10",
         "subtitle": None,
         "track": {"slug": f"track-{track.pk}"},
+        "type": "OTHER",
         "languages": ["en"],
         "abstract": None,
+        "links": [
+            {"type": "ORIGIN", "url": url},
+            {"type": "FEEDBACK", "url": f"{url}feedback/"},
+        ],
     }
     assert lunch == {
         "type": "BREAK",
@@ -1129,11 +1131,11 @@ def test_export_events_ordered_by_start_then_room_position(client, event):
         for event in response.json()["schedule"]["events"]
     ] == [
         ("09:00", "Second", "BREAK"),
-        ("09:00", "Loose", None),
-        ("10:00", "First", None),
-        ("10:00", "Second", None),
-        ("10:00", "Loose", None),
-        ("11:00", "First", None),
+        ("09:00", "Loose", "OTHER"),
+        ("10:00", "First", "OTHER"),
+        ("10:00", "Second", "OTHER"),
+        ("10:00", "Loose", "OTHER"),
+        ("11:00", "First", "OTHER"),
     ]
 
 
@@ -1266,7 +1268,9 @@ def test_export_event_url_uses_custom_domain(client, event):
     response = client.get(EXPORT_PATH, HTTP_HOST="talks.example.org")
 
     (session,) = response.json()["schedule"]["events"]
-    assert session["url"] == f"https://talks.example.org/test/talk/{submission.code}/"
+    url = f"https://talks.example.org/test/talk/{submission.code}/"
+    assert session["url"] == url
+    assert [link["url"] for link in session["links"]] == [url, f"{url}feedback/"]
     validate_event_fields(session)
 
 
@@ -1403,11 +1407,28 @@ def test_export_event_attachments_are_public_files(client, event):
     response = client.get(EXPORT_PATH)
 
     (session,) = response.json()["schedule"]["events"]
-    assert sorted(session["attachments"], key=lambda item: item["url"]) == [
-        {"url": "http://testserver/media/test/res/paper.pdf"},
+    assert session["attachments"] == [
         {"url": "http://testserver/media/test/res/slides.pdf", "title": "Slides"},
+        {"url": "http://testserver/media/test/res/paper.pdf"},
     ]
+    assert list(session)[-2:] == ["links", "attachments"]
     validate_event_fields(session)
+
+
+def test_export_event_attachments_ordered_by_pk(client, event):
+    with scopes_disabled():
+        submission = schedule_session(event, None)
+        names = ("c.pdf", "a.pdf", "b.pdf")
+        for name in names:
+            add_resource(submission, resource=f"test/res/{name}")
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (session,) = response.json()["schedule"]["events"]
+    assert [item["url"] for item in session["attachments"]] == [
+        f"http://testserver/media/test/res/{name}" for name in names
+    ]
 
 
 def test_export_event_attachments_omitted_with_only_links(client, event):
@@ -1420,6 +1441,120 @@ def test_export_event_attachments_omitted_with_only_links(client, event):
 
     (session,) = response.json()["schedule"]["events"]
     assert "attachments" not in session
+
+
+def test_export_event_type_is_other(client, event):
+    with scopes_disabled():
+        schedule_session(event, None)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (session,) = response.json()["schedule"]["events"]
+    assert session["type"] == "OTHER"
+    assert list(session)[list(session).index("subtitle") + 1] == "type"
+    validate_definition(session["type"], "Event/properties/type")
+
+
+def test_export_event_links_origin_only_without_feedback(client, event):
+    with scopes_disabled():
+        event.feature_flags["use_feedback"] = False
+        event.save()
+        submission = schedule_session(event, None)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (session,) = response.json()["schedule"]["events"]
+    assert session["links"] == [{"type": "ORIGIN", "url": session["url"]}]
+    assert session["url"] == f"http://testserver/test/talk/{submission.code}/"
+    validate_definition(session["links"], "Event/properties/links")
+
+
+def test_export_event_links_include_feedback_when_enabled(client, event):
+    with scopes_disabled():
+        event.feature_flags["use_feedback"] = True
+        event.save()
+        submission = schedule_session(event, None)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (session,) = response.json()["schedule"]["events"]
+    url = f"http://testserver/test/talk/{submission.code}/"
+    assert session["links"] == [
+        {"type": "ORIGIN", "url": url},
+        {"type": "FEEDBACK", "url": f"{url}feedback/"},
+    ]
+    for link in session["links"]:
+        validate_definition(link, "Reference")
+
+
+def test_export_event_links_include_public_link_resources(client, event):
+    with scopes_disabled():
+        event.feature_flags["use_feedback"] = False
+        event.save()
+        submission = schedule_session(event, None)
+        add_resource(submission, link="https://example.org/z", description="Video")
+        add_resource(submission, resource="test/res/slides.pdf", description="Slides")
+        add_resource(
+            submission,
+            link="https://example.org/secret",
+            description="Secret",
+            is_public=False,
+        )
+        add_resource(submission, link="https://example.org/a", description="")
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (session,) = response.json()["schedule"]["events"]
+    assert session["links"] == [
+        {"type": "ORIGIN", "url": session["url"]},
+        {"url": "https://example.org/z", "title": "Video"},
+        {"url": "https://example.org/a"},
+    ]
+    assert session["attachments"] == [
+        {"url": "http://testserver/media/test/res/slides.pdf", "title": "Slides"}
+    ]
+    validate_event_fields(session)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), (("is_public", False), ("show_schedule", False))
+)
+def test_export_event_links_omit_talk_pages_when_schedule_hidden(
+    orga_client, event, field, value
+):
+    with scopes_disabled():
+        event.feature_flags["use_feedback"] = True
+        if field == "is_public":
+            event.is_public = value
+        else:
+            event.feature_flags[field] = value
+        event.save()
+        submission = schedule_session(event, None)
+        add_resource(submission, link="https://example.org/z", description="Video")
+        release(event)
+
+    response = orga_client.get(EXPORT_PATH)
+
+    (session,) = response.json()["schedule"]["events"]
+    assert session["links"] == [{"url": "https://example.org/z", "title": "Video"}]
+    validate_event_fields(session)
+
+
+def test_export_event_links_empty_without_released_schedule(orga_client, event):
+    with scopes_disabled():
+        event.feature_flags["use_feedback"] = True
+        event.save()
+        schedule_session(event, None)
+
+    response = orga_client.get(EXPORT_PATH)
+
+    (session,) = response.json()["schedule"]["events"]
+    assert session["links"] == []
+    validate_event_fields(session)
 
 
 def test_export_break_title_in_default_locale(client, event):
@@ -1459,6 +1594,7 @@ def test_export_events_query_count_independent_of_session_count(client, event):
             submission.image = "test/submissions/image.png"
             submission.save()
             add_resource(submission, resource="test/res/slides.pdf", description="")
+            add_resource(submission, link="https://example.org/", description="Link")
             schedule_break(event, room, start_hour=hour + 1, description="Break")
         release(event, "v2")
     client.get(EXPORT_PATH)
@@ -1492,27 +1628,32 @@ def test_export_with_events_fails_full_schema_only_on_undecided_fields(client, e
     response = client.get(EXPORT_PATH)
 
     # Assert current partial state of implementation
-    missing = [
-        (0, "'participants' is a required property"),
-        (0, "'type' is a required property"),
-        (1, "'type' is a required property"),
-    ]
+    missing = [(0, "'participants' is a required property")]
     assert schema_errors(response.json()) == [
         ("$.schedule", "'persons' is a required property", []),
-        ("$.schedule.events[0]", "'links' is a required property", []),
         ("$.schedule.events[0]", "oneOf", missing),
     ]
 
 
-def test_export_wip_omits_unreleased_sessions(orga_client, event):
+def test_export_wip_includes_confirmed_sessions_but_no_breaks(orga_client, event):
     with scopes_disabled():
         room = Room.objects.create(event=event, name="Hall")
-        schedule_session(event, None, room=room)
+        confirmed = schedule_session(event, None, room=room)
+        schedule_session(
+            event, None, room=room, start_hour=11, state=SubmissionStates.ACCEPTED
+        )
         schedule_break(event, room)
 
     response = orga_client.get(EXPORT_PATH)
 
     schedule = response.json()["schedule"]
     assert schedule["state"] == "DRAFT"
-    assert schedule["events"] == []
-    assert list(VALIDATOR.iter_errors(response.json())) == []
+    assert [item["title"] for item in schedule["events"]] == [confirmed.title]
+    # Assert current partial state of implementation
+    assert schema_errors(response.json()) == [
+        (
+            "$.schedule.events[0]",
+            "oneOf",
+            [(0, "'participants' is a required property")],
+        )
+    ]

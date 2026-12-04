@@ -10,6 +10,7 @@ from django.utils.translation import gettext_lazy as _
 from i18nfield.utils import I18nJSONEncoder
 
 from pretalx import __version__ as pretalx_version
+from pretalx.agenda.rules import is_agenda_visible
 from pretalx.common.models.settings import GlobalSettings
 from pretalx.common.text.xml import strip_control_characters_deep
 from pretalx.schedule.domain.queries.schedule import DAY_START_HOUR
@@ -172,6 +173,10 @@ class Schedule2Exporter(ScheduleData):
     def instance_identifier(self):
         return GlobalSettings().get_instance_identifier()
 
+    @cached_property
+    def is_schedule_public(self):
+        return is_agenda_visible(None, self.event)
+
     def _absolute_url(self, url):
         return urljoin(self.metadata["base_url"], url)
 
@@ -200,18 +205,39 @@ class Schedule2Exporter(ScheduleData):
         }
         if self.event.get_feature_flag("use_tracks") and submission.track:
             data["track"] = {"slug": track_slug(submission.track)}
+        # Placeholder until submission types can be mapped to schedule2 types (#5).
+        data["type"] = "OTHER"
         language = language_code(submission.content_locale)
         data["languages"] = [language] if language else None
         data["abstract"] = submission.abstract or None
         if submission.description:
             data["description"] = submission.description
-        if attachments := self._get_attachments(submission):
+        resources = sorted(submission.public_resources, key=lambda res: res.pk)
+        data["links"] = self._get_links(submission, resources)
+        if attachments := self._get_attachments(resources):
             data["attachments"] = attachments
         return data
 
-    def _get_attachments(self, submission):
+    def _get_links(self, submission, resources):
+        links = []
+        if self.is_schedule_public:
+            links.append({"type": "ORIGIN", "url": submission.urls.public.full()})
+            if self.event.get_feature_flag("use_feedback"):
+                links.append(
+                    {"type": "FEEDBACK", "url": submission.urls.feedback.full()}
+                )
+        for resource in resources:
+            if not resource.link:
+                continue
+            link = {"url": resource.link}
+            if resource.description:
+                link["title"] = resource.description
+            links.append(link)
+        return links
+
+    def _get_attachments(self, resources):
         attachments = []
-        for resource in submission.public_resources:
+        for resource in resources:
             if resource.link:
                 continue
             attachment = {"url": self._absolute_url(resource.resource.url)}
