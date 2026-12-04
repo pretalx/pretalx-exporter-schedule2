@@ -24,12 +24,13 @@ Some fields in the schedule2 export format are not present in pretalx at all, or
 
 - The short form of the event name used in the URL (``conference.acronym`` in the export) has a lot of restrictions [#acronym]_ in schedule2 that it does not have in pretalx. If your pretalx event short form does not meet schedule2 requirements, you must configure a conference acronym before able to export your schedule.
 - schedule2 includes fields that pretalx does not have. The following fields are instead offered as exporter settings:
-    - Organiser fields: name, short form, URL (name and short form fall back to the pretalx organiser)
-    - Event keywords
-    - Main event website
-    - Venue: name, address, URLs
-    - Background colour
-    - Description (defaults to landing page text, but offered as setting as that is probably not the text users want to export)
+
+  - Organiser fields: name, short form, URL (name and short form fall back to the pretalx organiser)
+  - Event keywords
+  - Main event website
+  - Venue: name, address, URLs
+  - Background colour
+  - Description (defaults to landing page text, but offered as setting as that is probably not the text users want to export)
 
 .. image:: https://raw.githubusercontent.com/pretalx/pretalx-exporter-schedule2/main/assets/settings.png
    :alt: The schedule2 settings page, with the sections Event, Organiser, Venue and Linked data
@@ -57,10 +58,12 @@ Limitations in schedule2
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 - Many places in pretalx permit you to configure a text in multiple languages, e.g. the conference title or track names. The schedule2 spec accepts multi-language strings in some places, but not in all of them. Where multi-language strings are not accepted, the exporter will use the event's default language. There is currently no way for a consumer of the export data to get these values in other languages. This concerns:
-      * the event name
-      * track names
-      * room names
-      * break titles (and as break titles are required in schedule2, but not in pretalx, untitled breaks will be titled "Break" in the primary event language)
+
+  - the event name
+  - track names
+  - room names
+  - break titles (and as break titles are required in schedule2, but not in pretalx, untitled breaks will be titled "Break" in the primary event language)
+
 - When defining a language (e.g. when outputting multi-language content or listing ``conference.languages``), schedule2 permits only two-letter keys, so users of the export cannot distinguish between e.g. ``zh-hans`` vs ``zh-hant`` or ``pt-br`` vs ``pt-pt``. This is probably not relevant to the main consumers of schedule2. This also excludes use of any three-letter language codes, which are omitted in the export. This (as well as the point above) means that schedule2 cannot be used as a roundtrip format for pretalx data.
 - ``conference.timeZone.name`` does not allow a bunch of timezone names like ``US/Pacific``. As specifying the timezone is pretty critical to a schedule export, this exporter will include the timezone name even if it will break the export format validator.
 - schedule2 specifies the person (e.g. speaker) ``guid`` value as "generated from email address via ``uuid5(NS_URL, 'acct:user@domain.tld')``". This would allow anybody to confirm a speaker's email address if they already have a good guess (or the patience to grind through guesses). For this reason, this exporter intentionally deviates from the spec and instead uses a GUID that is unique per speaker and pretalx instance, and generated from the speaker ID instead. The downside is that this does not permit easy matching/merging of speakers across instances, but we believe that protecting a speaker's account address is more important in this case.
