@@ -23,6 +23,9 @@ The schedule2 export format is not in all ways a good fit for pretalx data, so t
 - ``conference.timeZone.name`` does not allow a bunch of timezone names like ``US/Pacific``. Probably not an issue for the main user group.
 - ``conference.colors`` only contains ``primary`` (the event's main colour, or the pretalx default). The spec also has an optional ``background`` colour, which pretalx does not have.
 - ``conference.defaults.theme`` is always ``light``, as pretalx public pages have no dark mode. If you want consumers of your export to use dark mode, please edit the exported file.
+- Track names are plan strings in the spec, so if you are using multi-language track names, only the name in the default conference language will be exported.
+- Tracks in pretalx have a single colour designed to work well in light and dark mode, so we export the track colour both as ``tracks.colors.light`` and ``tracks.colors.dark``.
+- schedule2 requires a slug for tracks that is required and meant to be permanent. As track names can change in pretalx, we cannot use them to derive the slug, so we export the track slug as ``track-<internal-ID>``.
 - ``generator`` silently permits additional fields, which we use to store this plugin's version and name at ``generator.plugin``, as the main generator name and version are already used for the pretalx version.
 
 Installation

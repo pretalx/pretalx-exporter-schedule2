@@ -8,6 +8,7 @@ import jsonschema
 import pytest
 import urllib3
 from django.test import override_settings
+from django.utils.timezone import make_aware
 from django_scopes import scopes_disabled
 from referencing import Registry
 from referencing.exceptions import Unresolvable
@@ -15,6 +16,9 @@ from referencing.exceptions import Unresolvable
 from pretalx import __version__ as pretalx_version
 from pretalx.event.domain.plugins import disable_plugin
 from pretalx.schedule.domain.release import freeze_schedule
+from pretalx.schedule.models import Room, TalkSlot
+from pretalx.submission.enums import SubmissionStates
+from pretalx.submission.models import Submission, Track
 
 from pretalx_exporter_schedule2 import __version__ as plugin_version
 from pretalx_exporter_schedule2.models import Schedule2Settings
@@ -539,3 +543,191 @@ def test_schema_does_not_fetch_remote_refs():
             },
             "location",
         )
+
+
+def schedule_session(
+    event, track, *, room=None, start_hour=10, state=SubmissionStates.CONFIRMED
+):
+    room = room or event.rooms.first() or Room.objects.create(event=event, name="Hall")
+    submission = Submission.objects.create(
+        event=event,
+        title=f"Session {start_hour}",
+        submission_type=event.cfp.default_type,
+        state=state,
+        track=track,
+    )
+    start = make_aware(
+        dt.datetime.combine(event.date_from, dt.time(hour=start_hour)), event.tz
+    )
+    TalkSlot.objects.create(
+        submission=submission,
+        schedule=event.wip_schedule,
+        room=room,
+        start=start,
+        end=start + dt.timedelta(minutes=30),
+    )
+    return submission
+
+
+def release(event, version="v2"):
+    freeze_schedule(event.wip_schedule, version, notify_speakers=False)
+
+
+def test_export_tracks_only_scheduled_tracks_ordered_by_position(client, event):
+    with scopes_disabled():
+        late = Track.objects.create(
+            event=event, name="Late", color="#00ff00", position=2
+        )
+        early = Track.objects.create(
+            event=event, name="Early", color="#abc", position=1
+        )
+        unpositioned = Track.objects.create(event=event, name="Loose", color="#000000")
+        Track.objects.create(event=event, name="Unused", color="#ff0000", position=0)
+        secret = Track.objects.create(
+            event=event,
+            name="Secret",
+            color="#ff00ff",
+            position=0,
+            requires_access_code=True,
+        )
+        Submission.objects.create(
+            event=event,
+            title="Unscheduled",
+            submission_type=event.cfp.default_type,
+            state=SubmissionStates.CONFIRMED,
+            track=secret,
+        )
+        schedule_session(event, unpositioned, start_hour=9)
+        schedule_session(event, late, start_hour=10)
+        schedule_session(event, early, start_hour=11)
+        schedule_session(event, early, start_hour=12)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    assert response.json()["schedule"]["conference"]["tracks"] == [
+        {
+            "name": "Early",
+            "slug": f"track-{early.pk}",
+            "colors": {"light": "#abc", "dark": "#abc"},
+        },
+        {
+            "name": "Late",
+            "slug": f"track-{late.pk}",
+            "colors": {"light": "#00ff00", "dark": "#00ff00"},
+        },
+        {
+            "name": "Loose",
+            "slug": f"track-{unpositioned.pk}",
+            "colors": {"light": "#000000", "dark": "#000000"},
+        },
+    ]
+    validate_conference_field(response.json(), "tracks")
+
+
+def test_export_tracks_ignore_unreleased_and_hidden_sessions(client, event):
+    with scopes_disabled():
+        released = Track.objects.create(event=event, name="Released", color="#000")
+        later = Track.objects.create(event=event, name="Later", color="#000")
+        unconfirmed = Track.objects.create(
+            event=event, name="Unconfirmed", color="#000"
+        )
+        schedule_session(event, released)
+        schedule_session(
+            event, unconfirmed, start_hour=11, state=SubmissionStates.ACCEPTED
+        )
+        release(event)
+        schedule_session(event, later, start_hour=12)
+
+    response = client.get(EXPORT_PATH)
+
+    assert [
+        track["name"] for track in response.json()["schedule"]["conference"]["tracks"]
+    ] == ["Released"]
+
+
+def test_export_tracks_omitted_without_tracks(client, event):
+    with scopes_disabled():
+        schedule_session(event, None)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    assert "tracks" not in response.json()["schedule"]["conference"]
+
+
+def test_export_tracks_omitted_when_tracks_disabled(client, event):
+    with scopes_disabled():
+        schedule_session(
+            event, Track.objects.create(event=event, name="Track", color="#000")
+        )
+        event.feature_flags["use_tracks"] = False
+        event.save()
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    assert "tracks" not in response.json()["schedule"]["conference"]
+
+
+def test_export_tracks_omit_empty_color(client, event):
+    with scopes_disabled():
+        track = Track.objects.create(event=event, name="Plain", color="")
+        schedule_session(event, track)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    assert response.json()["schedule"]["conference"]["tracks"] == [
+        {"name": "Plain", "slug": f"track-{track.pk}"}
+    ]
+    validate_conference_field(response.json(), "tracks")
+
+
+def test_export_tracks_name_in_default_locale(client, event):
+    with scopes_disabled():
+        event.locale = "de"
+        event.locales = ["de", "en"]
+        event.save()
+        track = Track.objects.create(
+            event=event, name={"en": "Security", "de": "Sicherheit"}, color="#000"
+        )
+        schedule_session(event, track)
+        release(event)
+
+    response = client.get(EXPORT_PATH, HTTP_ACCEPT_LANGUAGE="en")
+
+    assert response.json()["schedule"]["conference"]["tracks"] == [
+        {
+            "name": "Sicherheit",
+            "slug": f"track-{track.pk}",
+            "colors": {"light": "#000", "dark": "#000"},
+        }
+    ]
+
+
+def test_export_track_slug_from_pk_survives_rename(client, event):
+    with scopes_disabled():
+        track = Track.objects.create(event=event, name="安全", color="#000")
+        schedule_session(event, track)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+    (before,) = response.json()["schedule"]["conference"]["tracks"]
+    validate_conference_field(response.json(), "tracks")
+
+    with scopes_disabled():
+        track.name = "Security & Privacy"
+        track.save()
+
+    response = client.get(EXPORT_PATH)
+    (after,) = response.json()["schedule"]["conference"]["tracks"]
+
+    assert before == {
+        "name": "安全",
+        "slug": f"track-{track.pk}",
+        "colors": {"light": "#000", "dark": "#000"},
+    }
+    assert after["name"] == "Security & Privacy"
+    assert after["slug"] == before["slug"]
+    validate_conference_field(response.json(), "tracks")

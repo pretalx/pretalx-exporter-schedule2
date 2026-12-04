@@ -21,6 +21,12 @@ def day_boundary(event, date):
     return make_aware(dt.datetime.combine(date, dt.time(hour=DAY_START_HOUR)), event.tz)
 
 
+def track_slug(track):
+    # Bare PK may be too short as track slug, and names can change, which slugs must not.
+    # We throw in a prefix I guess.
+    return f"track-{track.pk}"
+
+
 class Schedule2Exporter(ScheduleData):
     requires_released_schedule = False
     public = True
@@ -74,8 +80,33 @@ class Schedule2Exporter(ScheduleData):
         if language := language_code(self.event.locale):
             defaults["language"] = language
         conference["defaults"] = defaults
+        if tracks := self._get_tracks():
+            conference["tracks"] = tracks
         conference["days"] = self._get_days()
         return conference
+
+    def _get_tracks(self):
+        if not self.event.get_feature_flag("use_tracks"):
+            return []
+        tracks = {
+            talk.submission.track
+            for day in self.data
+            for room in day["rooms"]
+            for talk in room["talks"]
+            if talk.submission and talk.submission.track
+        }
+        result = []
+        for track in sorted(
+            tracks, key=lambda track: (track.position is None, track.position, track.pk)
+        ):
+            data = {
+                "name": track.name.localize(self.event.locale),
+                "slug": track_slug(track),
+            }
+            if track.color:
+                data["colors"] = {"light": track.color, "dark": track.color}
+            result.append(data)
+        return result
 
     def _get_days(self):
         days = []
