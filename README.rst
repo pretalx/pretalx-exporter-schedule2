@@ -16,33 +16,42 @@ The schedule2 export format is not in all ways a good fit for pretalx data, so t
 
 General limitations
 ~~~~~~~~~~~~~~~~~~~
-- pretalx stores a lot of content as Markdown, and for now, this plugin provides content in the exporter as Markdown rather than as HTML. However, Markdown renderers are notoriously inconsistent, so chances are good that consumers of the export will render content differently than pretalx would.
+
+- pretalx stores a lot of content as Markdown, and for now, this plugin provides content in the exporter as Markdown rather than as HTML. However, Markdown renderers are notoriously inconsistent, so chances are that consumers of the export will render content differently than pretalx would.
 
 Additional settings
 ~~~~~~~~~~~~~~~~~~~
+
 - The short form of the event name used in the URL (``conference.acronym`` in the export) must according to schedule2 be at least three characters long (ours may be shorter), and must not contain dots or hyphens (which ours may and often do), except for a leading hyphen or a year suffix like ``-2026``. If the pretalx short form does not conform to spec, organisers must set a value in the exporter settings before being able to use the exporter.
+- As pretalx has no setting similar to the ``conference.keywords`` offered in the exporter, you can set keywords in the settings form.
 
 Limitations in pretalx
 ~~~~~~~~~~~~~~~~~~~~~~
 - In ``conference.colors``, the spec permits the values ``primary`` and ``background``. pretalx has no setting for a background colour, so the exporter only sets the primary colour.
 - Likewise, track colours can be exported as ``tracks.colors.light`` and ``tracks.colors.dark``. Tracks in pretalx have a single colour meant to work well in light and dark mode, so the exporter sets this colour in both slots.
 - ``conference.defaults.theme`` is always ``light``, as pretalx public pages have no dark mode. If you want consumers of your export to use dark mode, please edit the exported file.
-- schedule2 requires a slug (short form used in URLs) for tracks and rooms that is meant to be permanent. As these values can change in pretalx, we cannot use them to derive the slug, so the exporter uses the internal ID with a prefix (to meet length requirements), e.g. ``track-<internal-ID>``.
+- schedule2 requires a slug (that is, a short form used in URLs) for tracks and rooms that is meant to be permanent. As these values can change in pretalx, we cannot use them to derive the slug, so the exporter uses the internal ID with a prefix (to meet length requirements), e.g. ``track-<internal-ID>``.
 - For rooms, schedule2 contains fields for ``type``, ``stream``, ``features``, and ``parent``, which pretalx does not support.
+- The ``schedule.version`` string is required even when the schedule is in ``DRAFT`` state. As pretalx only sets a version name upon schedule release, the version name for any draft schedule will always be ``wip`` (a pretalx convention also used in URLs). This means that consumers must not rely on schedules not changing if they consume ``DRAFT`` / unreleased schedules.
 
 Limitations in schedule2
 ~~~~~~~~~~~~~~~~~~~~~~~~
+
 - Many places in pretalx permit you to configure a text in multiple languages, e.g. the conference title or track names. The schedule2 spec accepts multi-language strings in some places, but not in all of them. Where multi-language strings are not accepted, the exporter will use the event's default language. There is currently no way for a consumer of the export data to get these values in other languages. This concerns:
       * the event name
       * track names
       * room names
 - When defining a language (e.g. when outputting multi-language content or listing ``conference.languages``), schedule2 permits only two-letter keys, so users of the export cannot distinguish between e.g. ``zh-hans`` vs ``zh-hant`` or ``pt-br`` vs ``pt-pt``. This is probably not relevant to the main consumers of schedule2. This also excludes use of any three-letter language codes, which are omitted in the export. This (as well as the point above) means that schedule2 cannot be used as a roundtrip format for pretalx data.
-- ``conference.timeZone.name`` does not allow a bunch of timezone names like ``US/Pacific``. Probably not an issue for the main user group. We omit the timezone if it is not permitted in the export format.
+- ``conference.timeZone.name`` does not allow a bunch of timezone names like ``US/Pacific``. As specifying the timezone is pretty critical to a schedule export, this exporter will include the timezone name even if it will break the export format validator.
 
 Open questions
 ~~~~~~~~~~~~~~
-- ``conference.start`` and ``conference.end`` are required date-times, but the spec does not say what they mean. Could be for the day-start/day-end or for the start of the first session and end of the last session. Plugin uses the start of the start day and end of the last day.
-- ``generator`` silently permits additional fields, which we use to store this plugin's version and name at ``generator.plugin``, as the main generator name and version are already used for the pretalx version. It's not entirely clear if this is intended.
+
+- It’s not entirely clear what ``conference.start`` and ``conference.end`` mean, as they could refer to the start and end *date* or the start of the first session and the end of the last session. The exporter uses the start day and end day here.
+- ``generator`` silently permits additional fields, which we use to store this plugin's version and name at ``generator.plugin``, as the main generator name and version are already used for the pretalx version, but unclear if this is intended.
+- schedules can be in ``ARCHIVED`` state, but it’s not entirely clear what this means. The exporter uses this state to indicate that a schedule is not the latest release.
+- The export format includes a ``conference.meta`` object, but offers no guidance what it should be used for.
+- Two different schemas both call themselves ``beta-1`` under the same ``$id`` (``https://c3voc.de/schema/schedule2``): the `voc/schedule version <https://github.com/voc/schedule/blob/e449e69b/validator/json/schema2.json>`_ and the `hub version <https://git.cccv.de/hub/hub/-/blob/7ee884fce6fad03789c8983265041956367d553a/src/api/tests/schedule2.json>`_. Among other differences, the hub version permits full BCP 47 language tags (``pt-BR``), has no ``schedule.state``, and always requires ``persons``. This plugin follows the voc/schedule version.
 
 Installation
 ------------

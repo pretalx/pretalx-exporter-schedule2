@@ -32,6 +32,14 @@ def room_slug(room):
     return f"room-{room.pk}"
 
 
+def schedule_state(schedule):
+    if not schedule.version:
+        return "DRAFT"
+    if schedule == schedule.event.current_schedule:
+        return "PUBLISHED"
+    return "ARCHIVED"
+
+
 def by_position(obj):
     return (obj.position is None, obj.position, obj.pk)
 
@@ -157,6 +165,7 @@ class Schedule2Exporter(ScheduleData):
     def _get_schedule(self):
         return {
             "version": self.schedule.version or "wip",
+            "state": schedule_state(self.schedule),
             "conference": self._get_conference(),
         }
 

@@ -23,6 +23,7 @@ from pretalx.submission.enums import SubmissionStates
 from pretalx.submission.models import Submission, Track
 
 from pretalx_exporter_schedule2 import __version__ as plugin_version
+from pretalx_exporter_schedule2.exporters import schedule_state
 from pretalx_exporter_schedule2.models import Schedule2Settings
 
 pytestmark = pytest.mark.django_db
@@ -52,6 +53,20 @@ def validate_conference_field(data, field):
     }
     jsonschema.validate(
         data["schedule"]["conference"][field],
+        subschema,
+        cls=jsonschema.Draft7Validator,
+        registry=REGISTRY,
+        format_checker=jsonschema.Draft7Validator.FORMAT_CHECKER,
+    )
+
+
+def validate_schedule_field(data, field):
+    subschema = {
+        "$ref": f"#/definitions/Schedule/properties/{field}",
+        "definitions": SCHEMA["definitions"],
+    }
+    jsonschema.validate(
+        data["schedule"][field],
         subschema,
         cls=jsonschema.Draft7Validator,
         registry=REGISTRY,
@@ -102,6 +117,7 @@ def test_export_rendered_when_plugin_active(client, released_event):
         },
         "schedule": {
             "version": "v1",
+            "state": "PUBLISHED",
             "conference": {
                 "acronym": "test",
                 "title": "Fancy testevent",
@@ -533,6 +549,13 @@ def test_export_fails_full_schema_only_on_missing_required_fields(
     ]
 
 
+def test_export_wip_fails_full_schema_only_on_missing_events(orga_client, event):
+    response = orga_client.get(EXPORT_PATH)
+
+    errors = sorted(error.message for error in VALIDATOR.iter_errors(response.json()))
+    assert errors == ["'events' is a required property"]
+
+
 def test_schema_does_not_fetch_remote_refs():
     with pytest.raises(Unresolvable):
         validate_conference_field(
@@ -909,3 +932,59 @@ def test_uuid_format_is_not_enforced(value):
         {"schedule": {"conference": {"rooms": [{"name": "Hall", "guid": value}]}}},
         "rooms",
     )
+
+
+def test_export_state_draft_for_wip_schedule(orga_client, event):
+    response = orga_client.get(EXPORT_PATH)
+
+    schedule = response.json()["schedule"]
+    assert schedule["version"] == "wip"
+    assert schedule["state"] == "DRAFT"
+    validate_schedule_field(response.json(), "state")
+
+
+def test_export_state_published_for_current_release(client, released_event):
+    response = client.get(EXPORT_PATH)
+
+    schedule = response.json()["schedule"]
+    assert schedule["version"] == "v1"
+    assert schedule["state"] == "PUBLISHED"
+    assert list(schedule)[:3] == ["version", "state", "conference"]
+    validate_schedule_field(response.json(), "state")
+
+
+def test_schedule_state_per_schedule_version(released_event):
+    with scopes_disabled():
+        old = released_event.current_schedule
+        release(released_event)
+        current = released_event.current_schedule
+        wip = released_event.wip_schedule
+
+    assert current.version == "v2"
+    assert schedule_state(wip) == "DRAFT"
+    assert schedule_state(current) == "PUBLISHED"
+    assert schedule_state(old) == "ARCHIVED"
+
+
+def test_export_state_archived_for_older_release(client, released_event):
+    with scopes_disabled():
+        release(released_event)
+
+    response = client.get("/test/schedule/v/v1/export/schedule2.json")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["schedule"]["version"] == "v1"
+    assert data["schedule"]["state"] == "ARCHIVED"
+    validate_schedule_field(data, "state")
+    errors = sorted(error.message for error in VALIDATOR.iter_errors(data))
+    assert errors == [
+        "'events' is a required property",
+        "'persons' is a required property",
+    ]
+
+
+@pytest.mark.parametrize("value", ("draft", "CANCELED", ""))
+def test_schedule_state_enum_is_enforced(value):
+    with pytest.raises(jsonschema.ValidationError):
+        validate_schedule_field({"schedule": {"state": value}}, "state")
