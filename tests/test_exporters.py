@@ -1,6 +1,7 @@
 import datetime as dt
 import json
 import os
+import uuid
 from itertools import pairwise
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from referencing.exceptions import Unresolvable
 from pretalx import __version__ as pretalx_version
 from pretalx.event.domain.plugins import disable_plugin
 from pretalx.schedule.domain.release import freeze_schedule
+from pretalx.schedule.enums import SlotType
 from pretalx.schedule.models import Room, TalkSlot
 from pretalx.submission.enums import SubmissionStates
 from pretalx.submission.models import Submission, Track
@@ -731,3 +733,179 @@ def test_export_track_slug_from_pk_survives_rename(client, event):
     assert after["name"] == "Security & Privacy"
     assert after["slug"] == before["slug"]
     validate_conference_field(response.json(), "tracks")
+
+
+def schedule_break(event, room, *, start_hour=13):
+    start = make_aware(
+        dt.datetime.combine(event.date_from, dt.time(hour=start_hour)), event.tz
+    )
+    TalkSlot.objects.create(
+        schedule=event.wip_schedule,
+        room=room,
+        slot_type=SlotType.BREAK,
+        start=start,
+        end=start + dt.timedelta(minutes=30),
+    )
+
+
+def test_export_rooms_only_used_rooms_ordered_by_position(client, event):
+    with scopes_disabled():
+        late = Room.objects.create(event=event, name="Late", position=2)
+        early = Room.objects.create(event=event, name="Early", position=1)
+        loose = Room.objects.create(event=event, name="Loose")
+        break_room = Room.objects.create(event=event, name="Foyer", position=3)
+        Room.objects.create(event=event, name="Unused", position=0)
+        Room.objects.create(event=event, name="Hidden", position=0, hidden=True)
+        schedule_session(event, None, room=loose, start_hour=9)
+        schedule_session(event, None, room=late, start_hour=10)
+        schedule_session(event, None, room=early, start_hour=11)
+        schedule_session(event, None, room=early, start_hour=12)
+        schedule_break(event, break_room)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    rooms = response.json()["schedule"]["conference"]["rooms"]
+    assert [(room["name"], room["slug"]) for room in rooms] == [
+        ("Early", f"room-{early.pk}"),
+        ("Late", f"room-{late.pk}"),
+        ("Foyer", f"room-{break_room.pk}"),
+        ("Loose", f"room-{loose.pk}"),
+    ]
+    validate_conference_field(response.json(), "rooms")
+
+
+def test_export_rooms_ignore_unreleased_and_hidden_sessions(client, event):
+    with scopes_disabled():
+        released = Room.objects.create(event=event, name="Released")
+        later = Room.objects.create(event=event, name="Later")
+        unconfirmed = Room.objects.create(event=event, name="Unconfirmed")
+        schedule_session(event, None, room=released)
+        schedule_session(
+            event,
+            None,
+            room=unconfirmed,
+            start_hour=11,
+            state=SubmissionStates.ACCEPTED,
+        )
+        release(event)
+        schedule_session(event, None, room=later, start_hour=12)
+
+    response = client.get(EXPORT_PATH)
+
+    assert [
+        room["name"] for room in response.json()["schedule"]["conference"]["rooms"]
+    ] == ["Released"]
+
+
+def test_export_rooms_omitted_without_scheduled_sessions(client, event):
+    with scopes_disabled():
+        Room.objects.create(event=event, name="Empty")
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    assert "rooms" not in response.json()["schedule"]["conference"]
+
+
+def test_export_rooms_full_data(client, event):
+    with scopes_disabled():
+        event.locale = "de"
+        event.locales = ["de", "en"]
+        event.content_locales = ["de", "en"]
+        event.save()
+        room = Room.objects.create(
+            event=event,
+            name={"en": "Main hall", "de": "Großer Saal"},
+            description={"en": "Ground floor", "de": "Erdgeschoss"},
+            speaker_info="Bring your own adapter",
+            capacity=300,
+        )
+        schedule_session(event, None, room=room)
+        release(event)
+
+    response = client.get(EXPORT_PATH, HTTP_ACCEPT_LANGUAGE="en")
+
+    assert response.json()["schedule"]["conference"]["rooms"] == [
+        {
+            "name": "Großer Saal",
+            "guid": str(room.uuid),
+            "slug": f"room-{room.pk}",
+            "description": {"de": "Erdgeschoss", "en": "Ground floor"},
+            "capacity": 300,
+        }
+    ]
+    validate_conference_field(response.json(), "rooms")
+
+
+@pytest.mark.parametrize("description", (None, "", {"en": ""}))
+def test_export_rooms_omit_empty_description_and_capacity(client, event, description):
+    with scopes_disabled():
+        room = Room.objects.create(event=event, name="Plain", description=description)
+        schedule_session(event, None, room=room)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    assert response.json()["schedule"]["conference"]["rooms"] == [
+        {"name": "Plain", "guid": str(room.uuid), "slug": f"room-{room.pk}"}
+    ]
+    validate_conference_field(response.json(), "rooms")
+
+
+def test_export_room_guid_from_stored_guid(client, event):
+    guid = uuid.uuid4()
+    with scopes_disabled():
+        room = Room.objects.create(event=event, name="Imported", guid=guid)
+        schedule_session(event, None, room=room)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (exported,) = response.json()["schedule"]["conference"]["rooms"]
+    assert exported["guid"] == str(guid)
+
+
+def test_export_room_guid_derived_from_instance(client, event):
+    with scopes_disabled():
+        room = Room.objects.create(event=event, name="Derived")
+        schedule_session(event, None, room=room)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (exported,) = response.json()["schedule"]["conference"]["rooms"]
+    guid = uuid.UUID(exported["guid"])
+    assert guid.version == 5
+    assert guid == room.uuid
+    validate_conference_field(response.json(), "rooms")
+
+
+def test_export_room_slug_from_pk_survives_rename(client, event):
+    with scopes_disabled():
+        room = Room.objects.create(event=event, name="Saal 1")
+        schedule_session(event, None, room=room)
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+    (before,) = response.json()["schedule"]["conference"]["rooms"]
+
+    with scopes_disabled():
+        room.name = "Saal Eins"
+        room.save()
+
+    response = client.get(EXPORT_PATH)
+    (after,) = response.json()["schedule"]["conference"]["rooms"]
+
+    assert before["slug"] == after["slug"] == f"room-{room.pk}"
+    assert after["name"] == "Saal Eins"
+    assert after["guid"] == before["guid"]
+    validate_conference_field(response.json(), "rooms")
+
+
+@pytest.mark.parametrize("value", ("kitten", "", "not-a-uuid"))
+def test_uuid_format_is_not_enforced(value):
+    validate_conference_field(
+        {"schedule": {"conference": {"rooms": [{"name": "Hall", "guid": value}]}}},
+        "rooms",
+    )

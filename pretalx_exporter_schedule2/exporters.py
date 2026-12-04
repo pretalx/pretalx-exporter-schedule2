@@ -27,6 +27,15 @@ def track_slug(track):
     return f"track-{track.pk}"
 
 
+def room_slug(room):
+    # Same as track slug
+    return f"room-{room.pk}"
+
+
+def by_position(obj):
+    return (obj.position is None, obj.position, obj.pk)
+
+
 class Schedule2Exporter(ScheduleData):
     requires_released_schedule = False
     public = True
@@ -82,6 +91,8 @@ class Schedule2Exporter(ScheduleData):
         conference["defaults"] = defaults
         if tracks := self._get_tracks():
             conference["tracks"] = tracks
+        if rooms := self._get_rooms():
+            conference["rooms"] = rooms
         conference["days"] = self._get_days()
         return conference
 
@@ -96,15 +107,34 @@ class Schedule2Exporter(ScheduleData):
             if talk.submission and talk.submission.track
         }
         result = []
-        for track in sorted(
-            tracks, key=lambda track: (track.position is None, track.position, track.pk)
-        ):
+        for track in sorted(tracks, key=by_position):
             data = {
                 "name": track.name.localize(self.event.locale),
                 "slug": track_slug(track),
             }
             if track.color:
                 data["colors"] = {"light": track.color, "dark": track.color}
+            result.append(data)
+        return result
+
+    def _get_rooms(self):
+        rooms = {
+            talk.room
+            for day in self.data
+            for room in day["rooms"]
+            for talk in room["talks"]
+        }
+        result = []
+        for room in sorted(rooms, key=by_position):
+            data = {
+                "name": room.name.localize(self.event.locale),
+                "guid": str(room.uuid),
+                "slug": room_slug(room),
+            }
+            if description := localization_map(room.description):
+                data["description"] = description
+            if room.capacity is not None:
+                data["capacity"] = room.capacity
             result.append(data)
         return result
 
