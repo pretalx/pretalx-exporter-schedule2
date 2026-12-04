@@ -1,8 +1,12 @@
 import datetime as dt
 import json
 import uuid
+from collections import defaultdict
 from urllib.parse import urljoin
 
+from django.core.exceptions import ValidationError
+from django.core.validators import URLValidator
+from django.db.models import Q
 from django.utils.functional import cached_property
 from django.utils.timezone import make_aware
 from django.utils.translation import gettext, override
@@ -15,6 +19,12 @@ from pretalx.common.models.settings import GlobalSettings
 from pretalx.common.text.xml import strip_control_characters_deep
 from pretalx.schedule.domain.queries.schedule import DAY_START_HOUR
 from pretalx.schedule.interfaces.exporters import ScheduleData
+from pretalx.submission.domain.queries.question import (
+    public_speaker_answer_filter,
+    public_submission_answer_filter,
+)
+from pretalx.submission.enums import QuestionTarget, QuestionVariant
+from pretalx.submission.models import Answer
 
 from . import __version__ as plugin_version
 from .localization import language_code, localization_map
@@ -46,6 +56,14 @@ def schedule_state(schedule):
 
 def by_position(obj):
     return (obj.position is None, obj.position, obj.pk)
+
+
+def is_valid_url(value):
+    try:
+        URLValidator()(value)
+    except ValidationError:
+        return False
+    return True
 
 
 class Schedule2Exporter(ScheduleData):
@@ -265,7 +283,47 @@ class Schedule2Exporter(ScheduleData):
             if resource.description:
                 link["title"] = resource.description
             links.append(link)
+        links += self.answer_links["submission"][submission.pk]
         return links
+
+    @cached_property
+    def answer_links(self):
+        """Public URL field answers of all exported sessions and speakers as
+        links, keyed by target and then by submission or speaker profile pk."""
+        submissions = {
+            slot.submission.pk: slot.submission
+            for slot in self.slots
+            if slot.submission_id
+        }
+        speakers = {
+            speaker.pk
+            for submission in submissions.values()
+            for speaker in submission.sorted_speakers
+        }
+        # Speaker profiles are per event, so filtering by
+        # profile only finds answers given for this event.
+        answers = (
+            Answer.objects.filter(
+                (public_submission_answer_filter() & Q(submission__in=submissions))
+                | (public_speaker_answer_filter() & Q(speaker__in=speakers)),
+                question__variant=QuestionVariant.URL,
+            )
+            .select_related("question")
+            .order_by("question__position", "question__pk", "pk")
+        )
+        result = {"submission": defaultdict(list), "speaker": defaultdict(list)}
+        for answer in answers:
+            if not is_valid_url(answer.answer):
+                continue
+            link = {
+                "url": answer.answer,
+                "title": answer.question.question.localize(self.event.locale),
+            }
+            if answer.question.target == QuestionTarget.SPEAKER:
+                result["speaker"][answer.speaker_id].append(link)
+            else:
+                result["submission"][answer.submission_id].append(link)
+        return result
 
     def _get_attachments(self, resources):
         attachments = []
@@ -329,6 +387,8 @@ class Schedule2Exporter(ScheduleData):
             data["biography"] = speaker.biography
         if speaker.avatar_url and self.event.cfp.request_avatar:
             data["avatar"] = {"type": "Image", "url": speaker.get_avatar_url()}
+        if links := self.answer_links["speaker"][speaker.pk]:
+            data["links"] = links
         return data
 
     def _get_persons(self):

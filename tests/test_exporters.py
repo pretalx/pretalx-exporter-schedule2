@@ -31,8 +31,15 @@ from pretalx.submission.domain.submission import (
     reorder_speakers,
     update_talk_slots,
 )
-from pretalx.submission.enums import SubmissionStates
-from pretalx.submission.models import Resource, Submission, Track
+from pretalx.submission.enums import QuestionTarget, QuestionVariant, SubmissionStates
+from pretalx.submission.models import (
+    Answer,
+    Question,
+    Resource,
+    Submission,
+    SubmissionType,
+    Track,
+)
 
 from pretalx_exporter_schedule2 import __version__ as plugin_version
 from pretalx_exporter_schedule2 import exporters
@@ -1858,6 +1865,220 @@ def test_export_person_url_uses_custom_domain(client, event):
     assert person["url"] == f"https://talks.example.org/test/speaker/{speaker.code}/"
 
 
+def url_question(event, text, *, target=QuestionTarget.SUBMISSION, **kwargs):
+    kwargs = {"variant": QuestionVariant.URL, "is_public": True, **kwargs}
+    return Question.objects.create(event=event, question=text, target=target, **kwargs)
+
+
+def answer(question, target, value):
+    return Answer.objects.create(
+        question=question, answer=value, **{question.target: target}
+    )
+
+
+def test_export_event_links_include_public_url_answers(client, event):
+    with scopes_disabled():
+        event.feature_flags["use_feedback"] = False
+        event.save()
+        submission = schedule_session(event, None)
+        add_resource(submission, link="https://example.org/video", description="Video")
+        second = url_question(event, "Repository", position=2)
+        first = url_question(event, "Project page", position=1)
+        answer(second, submission, "https://example.org/repo")
+        answer(first, submission, "https://example.org/project")
+        answer(
+            url_question(event, "Hidden", is_public=False),
+            submission,
+            "https://example.org/hidden",
+        )
+        answer(
+            url_question(event, "Inactive", active=False),
+            submission,
+            "https://example.org/inactive",
+        )
+        answer(
+            url_question(event, "Text", variant=QuestionVariant.STRING),
+            submission,
+            "https://example.org/text",
+        )
+        answer(url_question(event, "Empty"), submission, "")
+        answer(url_question(event, "Broken"), submission, "not a url")
+        speaker = make_speaker(event, "Ada")
+        add_speaker(submission, speaker)
+        answer(
+            url_question(event, "Website", target=QuestionTarget.SPEAKER),
+            speaker,
+            "https://example.org/ada",
+        )
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (session,) = response.json()["schedule"]["events"]
+    assert session["links"] == [
+        {"type": "ORIGIN", "url": session["url"]},
+        {"url": "https://example.org/video", "title": "Video"},
+        {"url": "https://example.org/project", "title": "Project page"},
+        {"url": "https://example.org/repo", "title": "Repository"},
+    ]
+    validate_event_fields(session)
+
+
+def test_export_event_links_from_url_answers_respect_type_and_track_limits(
+    client, event
+):
+    with scopes_disabled():
+        event.feature_flags["use_feedback"] = False
+        event.save()
+        track = Track.objects.create(event=event, name="Track")
+        other_track = Track.objects.create(event=event, name="Other")
+        other_type = SubmissionType.objects.create(event=event, name="Workshop")
+        with_track = schedule_session(event, track)
+        without_track = schedule_session(event, None, start_hour=11)
+        for_track = url_question(event, "Track only")
+        for_track.tracks.add(track)
+        for_other_track = url_question(event, "Other track only")
+        for_other_track.tracks.add(other_track)
+        for_type = url_question(event, "Type only")
+        for_type.submission_types.add(event.cfp.default_type)
+        for_other_type = url_question(event, "Other type only")
+        for_other_type.submission_types.add(other_type)
+        for submission in (with_track, without_track):
+            for question in (for_track, for_other_track, for_type, for_other_type):
+                answer(question, submission, f"https://example.org/{question.pk}")
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    first, second = response.json()["schedule"]["events"]
+    assert [link["title"] for link in first["links"][1:]] == ["Track only", "Type only"]
+    assert [link["title"] for link in second["links"][1:]] == [
+        "Track only",
+        "Other track only",
+        "Type only",
+    ]
+
+
+def test_export_url_answer_links_title_in_default_locale(client, event):
+    with scopes_disabled():
+        event.locale = "de"
+        event.locales = ["de", "en"]
+        event.save()
+        submission = schedule_session(event, None)
+        question = url_question(event, {"en": "Website", "de": "Webseite"})
+        answer(question, submission, "https://example.org/")
+        release(event)
+
+    response = client.get(EXPORT_PATH, HTTP_ACCEPT_LANGUAGE="en")
+
+    (session,) = response.json()["schedule"]["events"]
+    assert session["links"][-1] == {"url": "https://example.org/", "title": "Webseite"}
+
+
+def test_export_event_links_include_url_answers_when_schedule_hidden(
+    orga_client, event
+):
+    with scopes_disabled():
+        event.is_public = False
+        event.save()
+        submission = schedule_session(event, None)
+        speaker = make_speaker(event, "Ada")
+        add_speaker(submission, speaker)
+        answer(
+            url_question(event, "Repository"), submission, "https://example.org/repo"
+        )
+        answer(
+            url_question(event, "Website", target=QuestionTarget.SPEAKER),
+            speaker,
+            "https://example.org/ada",
+        )
+        release(event)
+
+    response = orga_client.get(EXPORT_PATH)
+
+    schedule = response.json()["schedule"]
+    assert schedule["events"][0]["links"] == [
+        {"url": "https://example.org/repo", "title": "Repository"}
+    ]
+    assert schedule["persons"][0]["links"] == [
+        {"url": "https://example.org/ada", "title": "Website"}
+    ]
+
+
+def test_export_person_links_from_public_url_answers(client, event):
+    with scopes_disabled():
+        other_event = Event.objects.create(
+            name="Other event",
+            slug="other",
+            email="orga@orga.org",
+            date_from=event.date_from,
+            date_to=event.date_to,
+            organiser=event.organiser,
+        )
+        submission = schedule_session(event, None)
+        speaker = make_speaker(event, "Ada")
+        add_speaker(submission, speaker)
+        other_profile = speaker.user.get_speaker(other_event)
+        second = url_question(event, "Blog", target=QuestionTarget.SPEAKER, position=2)
+        first = url_question(
+            event, "Website", target=QuestionTarget.SPEAKER, position=1
+        )
+        answer(second, speaker, "https://example.org/blog")
+        answer(first, speaker, "https://example.org/ada")
+        answer(
+            url_question(
+                event, "Hidden", target=QuestionTarget.SPEAKER, is_public=False
+            ),
+            speaker,
+            "https://example.org/hidden",
+        )
+        answer(
+            url_question(event, "Broken", target=QuestionTarget.SPEAKER), speaker, "ada"
+        )
+        answer(
+            url_question(event, "Session link"), submission, "https://example.org/talk"
+        )
+        answer(first, other_profile, "https://example.org/wrong-profile")
+        answer(
+            url_question(other_event, "Website", target=QuestionTarget.SPEAKER),
+            other_profile,
+            "https://example.org/other",
+        )
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    (person,) = response.json()["schedule"]["persons"]
+    assert person["links"] == [
+        {"url": "https://example.org/ada", "title": "Website"},
+        {"url": "https://example.org/blog", "title": "Blog"},
+    ]
+    assert list(person)[-1] == "links"
+    validate_definition(person, "Person")
+
+
+def test_export_person_links_omitted_for_other_speakers(client, event):
+    with scopes_disabled():
+        submission = schedule_session(event, None)
+        ada = make_speaker(event, "Ada")
+        grace = make_speaker(event, "Grace")
+        add_speaker(submission, ada)
+        add_speaker(submission, grace)
+        question = url_question(event, "Website", target=QuestionTarget.SPEAKER)
+        answer(question, ada, "https://example.org/ada")
+        release(event)
+
+    response = client.get(EXPORT_PATH)
+
+    persons = {
+        person["name"]: person for person in response.json()["schedule"]["persons"]
+    }
+    assert persons["Ada"]["links"] == [
+        {"url": "https://example.org/ada", "title": "Website"}
+    ]
+    assert "links" not in persons["Grace"]
+
+
 def collect_urls(value, path=""):
     if isinstance(value, dict):
         for key, item in value.items():
@@ -1883,17 +2104,26 @@ def test_export_every_internal_url_uses_custom_domain(client, event):
         add_resource(submission, link="https://example.org/video", description="Video")
         speaker = make_speaker(event, "Ada", biography="Bio", avatar=True)
         add_speaker(submission, speaker)
+        answer(
+            url_question(event, "Repository"), submission, "https://example.org/repo"
+        )
+        answer(
+            url_question(event, "Website", target=QuestionTarget.SPEAKER),
+            speaker,
+            "https://example.org/ada",
+        )
         release(event)
 
     response = client.get(EXPORT_PATH, HTTP_HOST="talks.example.org")
 
     data = response.json()
     del data["generator"], data["$schema"]
-    urls = [
-        (path, url)
-        for path, url in collect_urls(data)
-        if url != "https://example.org/video"
-    ]
+    external = {
+        "https://example.org/video",
+        "https://example.org/repo",
+        "https://example.org/ada",
+    }
+    urls = [(path, url) for path, url in collect_urls(data) if url not in external]
     assert {path for path, _ in urls} == {
         "schedule.baseUrl",
         "schedule.conference.url",
@@ -1924,10 +2154,14 @@ def test_export_events_query_count_independent_of_session_count(client, event):
     with scopes_disabled():
         room = Room.objects.create(event=event, name="Hall")
         track = Track.objects.create(event=event, name="Track", color="#000")
+        session_question = url_question(event, "Repository")
+        session_question.tracks.add(track)
+        speaker_question = url_question(event, "Website", target=QuestionTarget.SPEAKER)
         submission = schedule_session(event, track, room=room, start_hour=9)
-        add_speaker(
-            submission, make_speaker(event, "Speaker 9", biography="Bio", avatar=True)
-        )
+        speaker = make_speaker(event, "Speaker 9", biography="Bio", avatar=True)
+        add_speaker(submission, speaker)
+        answer(session_question, submission, "https://example.org/repo")
+        answer(speaker_question, speaker, "https://example.org/speaker")
         schedule_break(event, room, start_hour=10)
         release(event, "v1")
     client.get(EXPORT_PATH)
@@ -1940,17 +2174,23 @@ def test_export_events_query_count_independent_of_session_count(client, event):
             submission.save()
             add_resource(submission, resource="test/res/slides.pdf", description="")
             add_resource(submission, link="https://example.org/", description="Link")
-            add_speaker(
-                submission,
-                make_speaker(event, f"Speaker {hour}", biography="Bio", avatar=True),
+            speaker = make_speaker(
+                event, f"Speaker {hour}", biography="Bio", avatar=True
             )
+            add_speaker(submission, speaker)
             add_speaker(submission, make_speaker(event, f"Guest {hour}", account=False))
+            answer(session_question, submission, f"https://example.org/{hour}")
+            answer(speaker_question, speaker, f"https://example.org/speaker/{hour}")
             schedule_break(event, room, start_hour=hour + 1, description="Break")
         release(event, "v2")
     client.get(EXPORT_PATH)
     many = count_export_queries(client)
 
     assert many == few
+    schedule = client.get(EXPORT_PATH).json()["schedule"]
+    sessions = [item for item in schedule["events"] if "code" in item]
+    assert [item["links"][-1]["title"] for item in sessions] == ["Repository"] * 5
+    assert sum("links" in person for person in schedule["persons"]) == 5
 
 
 def schema_errors(data):
@@ -1972,10 +2212,15 @@ def test_export_with_events_passes_full_schema(client, event):
     with scopes_disabled():
         room = Room.objects.create(event=event, name="Hall")
         submission = schedule_session(event, None, room=room)
-        add_speaker(
-            submission, make_speaker(event, "Ada", biography="Bio", avatar=True)
-        )
+        ada = make_speaker(event, "Ada", biography="Bio", avatar=True)
+        add_speaker(submission, ada)
         add_speaker(submission, make_speaker(event, "Grace", account=False))
+        answer(url_question(event, "Repository"), submission, "https://example.org/")
+        answer(
+            url_question(event, "Website", target=QuestionTarget.SPEAKER),
+            ada,
+            "https://example.org/ada",
+        )
         schedule_session(event, None, room=room, start_hour=11)
         schedule_break(event, room)
         release(event)
@@ -1989,6 +2234,7 @@ def test_export_with_events_passes_full_schema(client, event):
         0,
     ]
     assert len(schedule["persons"]) == 2
+    assert schedule["persons"][0]["links"]
     assert schema_errors(response.json()) == []
 
 
