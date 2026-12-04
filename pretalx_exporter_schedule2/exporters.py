@@ -31,8 +31,8 @@ from .localization import language_code, localization_map
 from .models import Schedule2Settings, export_acronym, split_lines
 
 
-def day_boundary(event, date):
-    return make_aware(dt.datetime.combine(date, dt.time(hour=DAY_START_HOUR)), event.tz)
+def day_boundary(event, date, hour=DAY_START_HOUR):
+    return make_aware(dt.datetime.combine(date, dt.time(hour=hour)), event.tz)
 
 
 def track_slug(track):
@@ -104,9 +104,11 @@ class Schedule2Exporter(ScheduleData):
             self.settings.description
         ) or localization_map(self.event.landing_page_text):
             conference["description"] = description
-        conference["start"] = day_boundary(self.event, self.event.date_from).isoformat()
+        conference["start"] = day_boundary(
+            self.event, self.event.date_from, hour=0
+        ).isoformat()
         conference["end"] = day_boundary(
-            self.event, self.event.date_to + dt.timedelta(days=1)
+            self.event, self.event.date_to + dt.timedelta(days=1), hour=0
         ).isoformat()
         conference["timeZone"] = {"name": self.event.timezone}
         if self.event.logo:

@@ -158,8 +158,8 @@ def test_export_rendered_when_plugin_active(client, released_event):
             "conference": {
                 "acronym": "test",
                 "title": "Fancy testevent",
-                "start": f"{released_event.date_from.isoformat()}T04:00:00+00:00",
-                "end": f"{(released_event.date_to + dt.timedelta(days=1)).isoformat()}T04:00:00+00:00",
+                "start": f"{released_event.date_from.isoformat()}T00:00:00+00:00",
+                "end": f"{(released_event.date_to + dt.timedelta(days=1)).isoformat()}T00:00:00+00:00",
                 "timeZone": {"name": "UTC"},
                 "colors": {"primary": "#3aa57c"},
                 "url": "http://testserver/test/",
@@ -380,18 +380,37 @@ def test_export_description_omitted_when_empty(client, released_event):
     assert "description" not in response.json()["schedule"]["conference"]
 
 
-def test_export_start_end_are_day_boundaries_in_event_timezone(client, released_event):
+@pytest.mark.parametrize(
+    ("date_from", "date_to", "start", "end"),
+    (
+        (
+            dt.date(2026, 3, 28),
+            dt.date(2026, 3, 29),
+            "2026-03-28T00:00:00+01:00",
+            "2026-03-30T00:00:00+02:00",
+        ),
+        (
+            dt.date(2026, 10, 24),
+            dt.date(2026, 10, 25),
+            "2026-10-24T00:00:00+02:00",
+            "2026-10-26T00:00:00+01:00",
+        ),
+    ),
+)
+def test_export_start_end_are_midnights_in_event_timezone_across_dst(
+    client, released_event, date_from, date_to, start, end
+):
     with scopes_disabled():
         released_event.timezone = "Europe/Berlin"
-        released_event.date_from = dt.date(2026, 3, 28)
-        released_event.date_to = dt.date(2026, 3, 29)
+        released_event.date_from = date_from
+        released_event.date_to = date_to
         released_event.save()
 
     response = client.get(EXPORT_PATH)
 
     conference = response.json()["schedule"]["conference"]
-    assert conference["start"] == "2026-03-28T04:00:00+01:00"
-    assert conference["end"] == "2026-03-30T04:00:00+02:00"
+    assert conference["start"] == start
+    assert conference["end"] == end
     assert conference["timeZone"] == {"name": "Europe/Berlin"}
     validate_conference_field(response.json(), "start")
     validate_conference_field(response.json(), "end")
@@ -620,8 +639,8 @@ def test_export_days_single_day_event(client, released_event):
             "end": "2026-07-02T04:00:00+00:00",
         }
     ]
-    assert conference["days"][0]["start"] == conference["start"]
-    assert conference["days"][0]["end"] == conference["end"]
+    assert conference["start"] == "2026-07-01T00:00:00+00:00"
+    assert conference["end"] == "2026-07-02T00:00:00+00:00"
     validate_conference_field(response.json(), "days")
 
 
@@ -660,8 +679,11 @@ def test_export_days_cover_every_date_across_dst(
         for index, date in enumerate(dates[:-1], start=1)
     ]
     assert all(day["end"] == next_day["start"] for day, next_day in pairwise(days))
-    assert days[0]["start"] == conference["start"]
-    assert days[-1]["end"] == conference["end"]
+    assert conference["start"] == f"{date_from.isoformat()}T00:00:00{offsets[0]}"
+    assert (
+        conference["end"]
+        == f"{(date_to + dt.timedelta(days=1)).isoformat()}T00:00:00{offsets[-1]}"
+    )
     validate_conference_field(response.json(), "days")
 
 
