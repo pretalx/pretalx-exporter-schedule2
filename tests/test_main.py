@@ -1,8 +1,14 @@
+import re
+
 import pytest
 from django.urls import reverse
 from django_scopes import scopes_disabled
 
-from pretalx_exporter_schedule2.models import Schedule2Settings
+from pretalx_exporter_schedule2.models import (
+    Schedule2Settings,
+    export_acronym,
+    is_valid_acronym,
+)
 
 SETTINGS_URL_NAME = "plugins:pretalx_exporter_schedule2:settings"
 
@@ -136,3 +142,85 @@ def test_orga_must_set_acronym_when_slug_fails_pattern(orga_client, event):
     response = orga_client.post(url, {"acronym": "myevent"}, follow=True)
     assert "acronym" not in response.context["form"].errors
     assert Schedule2Settings.objects.get(event=event).acronym == "myevent"
+
+
+MISSING_ACRONYM_TEXT = "does not fit the schedule2 rules for acronyms, so the schedule2 export is not available"
+
+
+def alert_text(content):
+    match = re.search(
+        r'<div\s+class="alert alert-danger"\s+id="schedule2-missing-acronym"\s*>(.*?)</div>',
+        content,
+        re.DOTALL,
+    )
+    return match and " ".join(match.group(1).split())
+
+
+@pytest.mark.django_db
+def test_settings_page_warns_when_export_refused(orga_client, event):
+    with scopes_disabled():
+        event.slug = "my-event"
+        event.save()
+
+    response = orga_client.get(reverse(SETTINGS_URL_NAME, kwargs={"event": event.slug}))
+
+    alert = alert_text(response.content.decode())
+    assert alert
+    assert "Your event short form (my-event)" in alert
+    assert MISSING_ACRONYM_TEXT in alert
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("slug", "acronym"), (("test", ""), ("my-event", "myevent")))
+def test_settings_page_without_warning_when_export_available(
+    orga_client, event, slug, acronym
+):
+    with scopes_disabled():
+        event.slug = slug
+        event.save()
+        Schedule2Settings.objects.create(event=event, acronym=acronym)
+
+    response = orga_client.get(reverse(SETTINGS_URL_NAME, kwargs={"event": event.slug}))
+
+    content = response.content.decode()
+    assert response.status_code == 200
+    assert alert_text(content) is None
+    assert MISSING_ACRONYM_TEXT not in content
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    (
+        ("", False),
+        ("ab", False),
+        ("My Event", False),
+        ("my-event", False),
+        ("myevent", True),
+        ("democon-2026-summer", True),
+    ),
+)
+def test_is_valid_acronym(value, expected):
+    assert is_valid_acronym(value) is expected
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("slug", "stored", "expected"),
+    (
+        ("test", None, "test"),
+        ("test", "", "test"),
+        ("test", "My Event", "test"),
+        ("test", "myevent", "myevent"),
+        ("my-event", None, None),
+        ("my-event", "", None),
+        ("my-event", "My Event", None),
+        ("my-event", "myevent", "myevent"),
+    ),
+)
+def test_export_acronym(event, slug, stored, expected):
+    with scopes_disabled():
+        event.slug = slug
+        event.save()
+        if stored is not None:
+            Schedule2Settings.objects.create(event=event, acronym=stored)
+        assert export_acronym(event) == expected

@@ -22,7 +22,8 @@ from pretalx.common.models.settings import GlobalSettings
 from pretalx.event.domain.plugins import disable_plugin
 from pretalx.event.models import Event
 from pretalx.person.domain.profile import create_speaker_profile
-from pretalx.person.models import ProfilePicture, User
+from pretalx.person.models import ProfilePicture, User, UserApiToken
+from pretalx.person.models.auth_token import ENDPOINTS
 from pretalx.schedule.domain.release import freeze_schedule
 from pretalx.schedule.domain.slot import create_slot, move_slot
 from pretalx.schedule.models import Room
@@ -243,17 +244,105 @@ def test_export_title_in_default_locale_ignores_request_locale(client, released_
     validate_conference_field(response.json(), "title")
 
 
-@pytest.mark.parametrize("slug", ("ab", "my-event"))
-def test_export_acronym_from_slug_can_fail_schema(client, released_event, slug):
+def set_slug(event, slug):
     with scopes_disabled():
-        released_event.slug = slug
-        released_event.save()
+        event.slug = slug
+        event.save()
+
+
+def exporter_identifiers(exporters):
+    return {exporter.identifier for exporter in exporters}
+
+
+@pytest.mark.parametrize("slug", ("ab", "my-event"))
+def test_export_refused_when_slug_fails_pattern_without_acronym(
+    client, released_event, slug
+):
+    set_slug(released_event, slug)
 
     response = client.get(f"/{slug}/schedule/export/schedule2.json")
+    schedule_page = client.get(f"/{slug}/schedule/", HTTP_ACCEPT="text/html")
 
-    assert response.json()["schedule"]["conference"]["acronym"] == slug
-    with pytest.raises(jsonschema.ValidationError):
-        validate_conference_field(response.json(), "acronym")
+    assert response.status_code == 404
+    assert schedule_page.status_code == 200
+    listed = exporter_identifiers(schedule_page.context["exporters"])
+    assert "schedule.json" in listed
+    assert "schedule2.json" not in listed
+
+
+def test_export_refused_for_organiser_when_slug_fails_pattern(
+    orga_client, released_event
+):
+    set_slug(released_event, "my-event")
+
+    response = orga_client.get("/my-event/schedule/export/schedule2.json")
+    exports_page = orga_client.get("/orga/event/my-event/exports/more/")
+
+    assert response.status_code == 404
+    assert exports_page.status_code == 200
+    assert "schedule2.json" not in exporter_identifiers(
+        exports_page.context["available_exporters"]
+    )
+    assert "schedule2.json" in exporter_identifiers(
+        exports_page.context["unavailable_exporters"]
+    )
+
+
+def test_export_refused_in_api_when_slug_fails_pattern(
+    client, orga_user, released_event
+):
+    set_slug(released_event, "my-event")
+    with scopes_disabled():
+        token = UserApiToken.objects.create(
+            user=orga_user,
+            name="Test token",
+            endpoints=dict.fromkeys(ENDPOINTS, ["list", "retrieve", "actions"]),
+        )
+        token.limit_events.add(released_event)
+    headers = {"Authorization": f"Token {token.token}"}
+    url = released_event.api_urls.schedules + "latest/exporters/{}/"
+
+    refused = client.get(url.format("schedule2.json"), headers=headers)
+    other = client.get(url.format("schedule.json"), headers=headers)
+
+    assert refused.status_code == 404
+    assert other.status_code == 200
+
+
+def test_export_uses_acronym_when_slug_fails_pattern(client, released_event):
+    set_slug(released_event, "my-event")
+    with scopes_disabled():
+        Schedule2Settings.objects.create(event=released_event, acronym="myevent")
+
+    response = client.get("/my-event/schedule/export/schedule2.json")
+    schedule_page = client.get("/my-event/schedule/", HTTP_ACCEPT="text/html")
+
+    assert response.status_code == 200
+    assert response.json()["schedule"]["conference"]["acronym"] == "myevent"
+    validate_conference_field(response.json(), "acronym")
+    assert "schedule2.json" in exporter_identifiers(schedule_page.context["exporters"])
+
+
+def test_export_refused_when_stored_acronym_is_invalid(client, released_event):
+    set_slug(released_event, "my-event")
+    with scopes_disabled():
+        Schedule2Settings.objects.create(event=released_event, acronym="My Event")
+
+    response = client.get("/my-event/schedule/export/schedule2.json")
+
+    assert response.status_code == 404
+
+
+def test_export_falls_back_to_slug_when_stored_acronym_is_invalid(
+    client, released_event
+):
+    with scopes_disabled():
+        Schedule2Settings.objects.create(event=released_event, acronym="My Event")
+
+    response = client.get(EXPORT_PATH)
+
+    assert response.status_code == 200
+    assert response.json()["schedule"]["conference"]["acronym"] == "test"
 
 
 @pytest.mark.parametrize(

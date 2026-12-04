@@ -7,6 +7,14 @@
 
 {% block content %}
     <h2 class="page-heading">Schedule2 Settings</h2>
+    {% if missing_acronym %}
+        {% #alert level="danger" id="schedule2-missing-acronym" %}
+        {% blocktranslate trimmed with event_slug=request.event.slug %}
+            Your event short form ({{ event_slug }}) does not fit the schedule2 rules for acronyms, so the schedule2
+            export is not available until you set an acronym below.
+        {% endblocktranslate %}
+        {% /alert %}
+    {% endif %}
     <form method="post">
         {% csrf_token %}
         {% form_errors form %}

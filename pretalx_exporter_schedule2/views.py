@@ -5,6 +5,7 @@ from django.views.generic import FormView
 from pretalx.common.views.mixins import PermissionRequired
 
 from .forms import Schedule2SettingsForm
+from .models import export_acronym
 
 
 class Schedule2SettingsView(PermissionRequired, FormView):
@@ -17,6 +18,11 @@ class Schedule2SettingsView(PermissionRequired, FormView):
 
     def get_object(self):
         return self.request.event
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["missing_acronym"] = export_acronym(self.request.event) is None
+        return context
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()

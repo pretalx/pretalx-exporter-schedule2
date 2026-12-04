@@ -1,3 +1,5 @@
+import re
+
 from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator, URLValidator
 from django.db import models
@@ -6,6 +8,24 @@ from i18nfield.fields import I18nTextField
 
 ACRONYM_PATTERN = r"^[a-z0-9_-][a-z0-9_]{2,}(-2[0-9]{3}-[a-z]+)?$"
 COLOR_PATTERN = r"^#([0-9A-Fa-f]{3}){1,2}$"
+
+
+def is_valid_acronym(value):
+    return bool(value) and re.fullmatch(ACRONYM_PATTERN, value) is not None
+
+
+def export_acronym(event, settings=None):
+    """Return the acronym for schedule2 exports, or None if there is none.
+
+    We use the configured acronym if any, and fall back on the event slug
+    if it fits the schedule2 acronym regex."""
+    if settings is None:
+        settings = Schedule2Settings.for_event(event)
+    if settings and is_valid_acronym(settings.acronym):
+        return settings.acronym
+    if is_valid_acronym(event.slug):
+        return event.slug
+    return None
 
 
 def split_lines(value):

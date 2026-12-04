@@ -28,7 +28,7 @@ from pretalx.submission.models import Answer
 
 from . import __version__ as plugin_version
 from .localization import language_code, localization_map
-from .models import Schedule2Settings, split_lines
+from .models import Schedule2Settings, export_acronym, split_lines
 
 
 def day_boundary(event, date):
@@ -87,9 +87,17 @@ class Schedule2Exporter(ScheduleData):
             event=self.event
         )
 
+    @cached_property
+    def acronym(self):
+        return export_acronym(self.event, self.settings)
+
+    @property
+    def is_available(self):
+        return super().is_available and self.acronym is not None
+
     def _get_conference(self):
         conference = {
-            "acronym": self.settings.acronym or self.event.slug,
+            "acronym": self.acronym,
             "title": self.event.name.localize(self.event.locale),
         }
         if description := localization_map(

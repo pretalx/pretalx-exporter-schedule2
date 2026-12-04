@@ -1,12 +1,10 @@
-import re
-
 from django import forms
 from django.utils.translation import gettext_lazy as _
 from i18nfield.forms import I18nModelForm
 
 from pretalx.common.forms.fields import ColorField
 
-from .models import ACRONYM_PATTERN, Schedule2Settings
+from .models import Schedule2Settings, is_valid_acronym
 
 FIELDSETS = (
     (
@@ -27,7 +25,7 @@ class Schedule2SettingsForm(I18nModelForm):
     def __init__(self, *args, event=None, **kwargs):
         self.instance, _created = Schedule2Settings.objects.get_or_create(event=event)
         super().__init__(*args, **kwargs, instance=self.instance, locales=event.locales)
-        if re.fullmatch(ACRONYM_PATTERN, event.slug):
+        if is_valid_acronym(event.slug):
             self._format_help_text("acronym", event_slug=event.slug)
         else:
             self.fields["acronym"].required = True
